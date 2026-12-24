@@ -9,7 +9,7 @@
 
 A desktop music player in Rust and [GPUI](https://github.com/zed-industries/gpui) for your own
 files, Navidrome and other Subsonic/OpenSubsonic servers, Tidal, Spotify and YouTube Music. Its
-behaviour follows [Lollypop](https://gitlab.gnome.org/World/lollypop).
+behaviour follows [Lollypop](https://gitlab.gnome.org/World/lollypop) and [Sonora](https://github.com/sonorahq/sonora).
 
 ## Before you add a streaming service
 
@@ -29,14 +29,14 @@ trademarks belong to their owners.
 
 ## What leaves your computer
 
-LARPlayer has no server of its own and collects nothing about you: no analytics, no crash
+LARPlayer has no server of its own and collects nothing about you: no analytics or crash
 reports. It talks to these:
 
 | Where | What it's sent | When |
 |---|---|---|
 | The music sources you add | Your sign-in, your searches and what you play | While you use them |
 | Discord, through its app on your computer | The song's title and artist, how far in you are, and its cover's public link on Spotify, Tidal or YouTube Music. The album and the source too, if you turn those on | While a song plays. **On** unless you turn it off |
-| Discord | A public link to the cover on your own server. **The link contains the server's address** | Only if you turn on *Show covers from your server* |
+| Discord | A public link to the cover on your own server. **The link contains the server's address** | Only if you turn on *Show covers from your Subsonic server* |
 | Apple (itunes.apple.com) | The song's artist and album, to find a cover for Discord | Only if you turn on *find the cover on iTunes* |
 | LRCLIB (lrclib.net) | The song's artist, title, album and length, to find its lyrics | When the song's source has no lyrics. **On** unless you turn it off |
 | MusicBrainz | The artist and album you're tagging | When you press *Find on MusicBrainz* |
@@ -57,7 +57,7 @@ Windows and macOS don't read those signatures, so both warn about an unknown dev
 time. On Windows, choose **More info → Run anyway**. On macOS, open LARPlayer once, then choose
 **Open Anyway** in System Settings → Privacy & Security.
 
-## Build
+## Building LARPlayer
 
 Needs the latest stable Rust (GPUI tracks it), CMake and a C compiler for bundled libopus.
 On Windows, install the MSVC toolchain and Windows SDK. On Linux, the packages to install are in
@@ -147,12 +147,12 @@ LARPlayer stands on other people's work:
   behind the Ribbon theme, which is inspired by the PS3's XMB.
 - [Sonora](https://github.com/sonorahq/sonora) (GPL-3.0-or-later) is where the Spotify, Tidal and
   YouTube Music support started.
-- [Lollypop](https://gitlab.gnome.org/World/lollypop) is how a music player should behave.
+- [Lollypop](https://gitlab.gnome.org/World/lollypop) is where I borrowed a lot of behavioural elements of a music player that I enjoy.
 - [GPUI](https://github.com/zed-industries/gpui) by Zed Industries (Apache-2.0) draws everything,
   and [gpui-liquid-glass](https://github.com/1234igor/gpui-liquid-glass) by 1234igor (MIT) is the
   glass on macOS.
 
-Two libraries made for LARPlayer brought it all together:
+Two libraries made for LARPlayer:
 [gpui-webgl](https://github.com/omarsaifuddin/gpui-webgl) runs WebGL and WGSL shaders inside a GPUI
 window, LiquidGlass's and the ribbon's among them, and
 [gpui-paint-surface](https://github.com/omarsaifuddin/gpui-paint-surface) teaches GPUI to draw an
