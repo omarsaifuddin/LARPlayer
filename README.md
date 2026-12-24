@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-#(Pronounced Lar-Player or LARP Layer)
+# (Pronounced Lar-Player or LARP Layer)
 
 A desktop music player in Rust and [GPUI](https://github.com/zed-industries/gpui) for your own
 files, Navidrome and other Subsonic/OpenSubsonic servers, Tidal, Spotify and YouTube Music. Its
