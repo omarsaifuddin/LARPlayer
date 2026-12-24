@@ -98,7 +98,8 @@ fn run(rx: Receiver<Update>) {
         if latest.0 != connected_as {
             pipe = None;
         }
-        if pipe.is_none() {
+        // Only once there's a song to show: with the setting off, Discord is never contacted.
+        if pipe.is_none() && latest.1.is_some() {
             pipe = connect(&latest.0);
             connected_as = latest.0.clone();
         }
