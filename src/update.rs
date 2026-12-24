@@ -1,18 +1,21 @@
 //! Updates from the project's GitHub releases: a look for a newer one at startup, and on Windows
-//! its installer downloaded, checked against the SHA-256 GitHub lists for it, and run once
-//! LARPlayer has quit. Nothing is installed without a click.
+//! its installer downloaded, checked against the release key, and run once LARPlayer has quit.
+//! Nothing is installed without a click.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
+use minisign_verify::{PublicKey, Signature};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 const LATEST: &str = "https://api.github.com/repos/omarsaifuddin/LARPlayer/releases/latest";
 /// The only places a release's page and files are taken from.
 const PAGES: &str = "https://github.com/omarsaifuddin/LARPlayer/releases/";
 const FILES: &str = "https://github.com/omarsaifuddin/LARPlayer/releases/download/";
+/// The public half of the key releases are signed with (minisign, SLH-DSA). The secret half is
+/// kept off GitHub, so whoever can publish a release still can't publish an update.
+const RELEASE_KEY: &str = "U0wLzZkQZ1V3MSZn+veG0fBVmbv/y+/9hwrZ75b2MrViV4fE6PDhz3Ve";
 /// An installer is some 16 MB.
 const LARGEST: u64 = 200 << 20;
 
@@ -21,14 +24,14 @@ pub struct Release {
     pub version: String,
     /// Where to read about it, and to get it by hand.
     pub page: String,
-    /// The Windows installer and its SHA-256, when this copy can run it.
+    /// The Windows installer and its signature.
     installer: Option<(String, String)>,
 }
 
 impl Release {
     /// Whether LARPlayer can put it in itself, rather than only showing its page.
     pub fn installable(&self) -> bool {
-        self.installer.is_some() && install_folder().is_some()
+        WINDOWS && self.installer.is_some() && install_folder().is_some()
     }
 }
 
@@ -52,6 +55,12 @@ pub fn check() -> Result<Option<Release>> {
     }
 }
 
+const WINDOWS: bool = cfg!(all(windows, target_arch = "x86_64"));
+
+fn installer_name(version: &str) -> String {
+    format!("LARPlayer-{version}-x64.msi")
+}
+
 /// `v1.2.3` as numbers; anything else, such as a pre-release, isn't offered.
 fn numbers(version: &str) -> Option<[u32; 3]> {
     let mut parts = version.strip_prefix('v').unwrap_or(version).split('.').map(str::parse);
@@ -66,13 +75,15 @@ fn newer_release(latest: &Value, current: &str) -> Option<Release> {
     }
     let version = tag.trim_start_matches('v').to_owned();
     let page = latest["html_url"].as_str().filter(|url| url.starts_with(PAGES))?.to_owned();
-    let name = format!("LARPlayer-{version}-x64.msi");
-    let installer = latest["assets"].as_array().and_then(|assets| {
-        let asset = assets.iter().find(|asset| asset["name"] == name.as_str())?;
-        let url = asset["browser_download_url"].as_str().filter(|url| url.starts_with(FILES))?;
-        let sum = asset["digest"].as_str()?.strip_prefix("sha256:")?;
-        (cfg!(all(windows, target_arch = "x86_64"))).then(|| (url.to_owned(), sum.to_owned()))
-    });
+    let asset = |name: String| {
+        let asset = latest["assets"].as_array()?.iter().find(|asset| asset["name"] == name.as_str())?;
+        asset["browser_download_url"].as_str().filter(|url| url.starts_with(FILES)).map(str::to_owned)
+    };
+    let installer = asset(installer_name(&version)).zip(asset(format!("{}.minisig2", installer_name(&version))));
+    // Until its installer has been signed, there's nothing here to offer.
+    if WINDOWS && installer.is_none() {
+        return None;
+    }
     Some(Release { version, page, installer })
 }
 
@@ -85,21 +96,30 @@ fn install_folder() -> Option<PathBuf> {
 
 /// Downloads the installer and leaves it to run when LARPlayer quits, which the caller does next.
 pub fn install(release: &Release) -> Result<()> {
-    let (url, sum) = release.installer.as_ref().context("there's no installer for this computer")?;
+    let (url, signature) = release.installer.as_ref().context("there's no installer for this computer")?;
     let folder = install_folder().context("this copy wasn't put here by the installer")?;
     let downloads = dirs::data_local_dir().context("no folder to download to")?.join("LARPlayer").join("updates");
     std::fs::create_dir_all(&downloads)?;
-    let installer = downloads.join(format!("LARPlayer-{}-x64.msi", release.version));
+    let name = installer_name(&release.version);
+    let installer = downloads.join(&name);
     let mut response = agent(Duration::from_secs(600)).get(url).call().context("the download failed")?;
     let bytes = response.body_mut().with_config().limit(LARGEST).read_to_vec()?;
-    check_sum(&bytes, sum)?;
+    let mut response = agent(Duration::from_secs(60)).get(signature).call().context("the download failed")?;
+    let signature = response.body_mut().with_config().limit(64 << 10).read_to_string()?;
+    verify(RELEASE_KEY, &bytes, &signature, &name)?;
     std::fs::write(&installer, bytes)?;
     run_after_exit(&script(std::process::id(), &installer, &folder, &std::env::current_exe()?))
 }
 
-fn check_sum(bytes: &[u8], sum: &str) -> Result<()> {
-    let found: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-    ensure!(found.eq_ignore_ascii_case(sum), "the download doesn't match what GitHub lists");
+/// That `bytes` is the file called `name` that the key's owner signed. The name is signed too,
+/// so an older installer can't be passed off as a newer one.
+fn verify(key: &str, bytes: &[u8], signature: &str, name: &str) -> Result<()> {
+    let unsigned = "the download isn't signed with LARPlayer's release key";
+    let key = PublicKey::from_base64(key).context(unsigned)?;
+    let signature = Signature::decode(signature).context(unsigned)?;
+    key.verify(bytes, &signature, false).context(unsigned)?;
+    let named = signature.trusted_comment().split('\t').any(|field| field.strip_prefix("file:") == Some(name));
+    ensure!(named, "the signature is for a different file");
     Ok(())
 }
 
@@ -137,21 +157,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn release(tag: &str, url: &str) -> Value {
+    fn release(tag: &str, files: &str) -> Value {
+        let name = installer_name(tag.trim_start_matches('v'));
+        let asset = |name: String| json!({ "browser_download_url": format!("{files}{name}"), "name": name });
         json!({
             "tag_name": tag,
             "html_url": format!("{PAGES}tag/{tag}"),
-            "assets": [{
-                "name": format!("LARPlayer-{}-x64.msi", tag.trim_start_matches('v')),
-                "browser_download_url": url,
-                "digest": "sha256:ab",
-            }],
+            "assets": [asset(name.clone()), asset(format!("{name}.minisig2"))],
         })
     }
 
     #[test]
     fn only_a_later_version_is_offered() {
-        let offered = |tag| newer_release(&release(tag, "x"), "0.1.9").map(|release| release.version);
+        let offered = |tag| newer_release(&release(tag, FILES), "0.1.9").map(|release| release.version);
         assert_eq!(offered("v0.1.10"), Some("0.1.10".into()));
         assert_eq!(offered("v0.1.9"), None);
         assert_eq!(offered("v0.1.8"), None);
@@ -159,17 +177,29 @@ mod tests {
     }
 
     #[test]
-    fn an_installer_from_anywhere_else_is_not_run() {
-        let elsewhere = newer_release(&release("v9.0.0", "https://example.com/x.msi"), "0.1.0").unwrap();
-        assert_eq!(elsewhere.installer, None);
-        let ours = newer_release(&release("v9.0.0", &format!("{FILES}v9.0.0/x.msi")), "0.1.0").unwrap();
-        assert_eq!(ours.installer.is_some(), cfg!(all(windows, target_arch = "x86_64")));
+    fn an_unsigned_or_outside_installer_is_not_offered() {
+        let mut unsigned = release("v9.0.0", FILES);
+        unsigned["assets"].as_array_mut().unwrap().pop();
+        for latest in [unsigned, release("v9.0.0", "https://example.com/")] {
+            let found = newer_release(&latest, "0.1.0");
+            // Elsewhere the release is still announced, with only its page to go to.
+            assert_eq!(found.is_none(), WINDOWS);
+            assert!(found.is_none_or(|release| release.installer.is_none()));
+        }
     }
 
+    /// Made by minisign 2.0.1 with a throwaway key, over a file holding `installer bytes`.
+    const SIGNATURE: &str = include_str!("../tests/fixtures/update-test.minisig2");
+    const TEST_KEY: &str = "U0xS9UXtq7kJkSUTakgHp/qhvopQbwKpBGm/acYW2WCcmUS5FfWPtvwp";
+
     #[test]
-    fn a_changed_download_is_refused() {
-        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert!(check_sum(b"abc", abc).is_ok());
-        assert!(check_sum(b"abd", abc).is_err());
+    fn only_the_signed_file_under_its_own_name_is_run() {
+        let name = installer_name("9.0.0");
+        verify(TEST_KEY, b"installer bytes", SIGNATURE, &name).unwrap();
+        assert!(verify(TEST_KEY, b"installer bytez", SIGNATURE, &name).is_err());
+        assert!(verify(TEST_KEY, b"installer bytes", SIGNATURE, &installer_name("9.0.1")).is_err());
+        // The release key reads as a key, and someone else's signature doesn't pass it.
+        assert!(PublicKey::from_base64(RELEASE_KEY).is_ok());
+        assert!(verify(RELEASE_KEY, b"installer bytes", SIGNATURE, &name).is_err());
     }
 }

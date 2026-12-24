@@ -1,6 +1,6 @@
 [package]
 name = "larplayer"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 description = "A music player for local files and Navidrome/Subsonic servers, built with GPUI. Behaviour follows Lollypop."
 license = "GPL-3.0-or-later"
@@ -45,8 +45,8 @@ time = { version = "0.3", features = ["local-offset"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-# Already in the tree: checks a downloaded update.
-sha2 = "0.11"
+# Checks a downloaded update against the release key (MIT; no dependencies of its own).
+minisign-verify = "0.3.2"
 unicode-segmentation = "1"
 # Both already in the tree: Tidal's DASH manifests and the addresses in them.
 roxmltree = "0.21"

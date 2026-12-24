@@ -59,6 +59,14 @@ Windows and macOS don't read those signatures, so both warn about an unknown dev
 time. On Windows, choose **More info → Run anyway**. On macOS, open LARPlayer once, then choose
 **Open Anyway** in System Settings → Privacy & Security.
 
+Releases are also signed with the release key, and LARPlayer only installs an update that
+passes this check. With [minisign](https://jedisct1.github.io/minisign/) 2 and the `.minisig2` file
+beside the installer:
+
+```
+minisign -Vm LARPlayer-<version>-x64.msi -P U0wLzZkQZ1V3MSZn+veG0fBVmbv/y+/9hwrZ75b2MrViV4fE6PDhz3Ve
+```
+
 ## Building LARPlayer
 
 Needs the latest stable Rust (GPUI tracks it), CMake and a C compiler for bundled libopus.
