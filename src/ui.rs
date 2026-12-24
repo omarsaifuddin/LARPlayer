@@ -8804,16 +8804,18 @@ impl Main {
             .flex()
             .flex_none()
             .items_center()
+            .relative()
             .h(px(42.))
-            .px(px(10.))
+            .px(px(11.))
             .rounded_full()
-            .border_1()
-            .border_color(rgba(0xffffff40))
             .bg(gpui::linear_gradient(
                 180.,
                 stop(0xffffff1f, 0.),
                 stop(0x00000038, 1.),
             ))
+            // Its outline is a layer of its own: a box's border is painted over what's in it,
+            // and would cross the orb, which is taller than the tray.
+            .child(div().absolute().inset_0().rounded_full().border_1().border_color(rgba(0xffffff40)))
             .child(
                 div()
                     .w(px(SIDE))
