@@ -1,6 +1,5 @@
 //! Updates from the project's GitHub releases: a look for a newer one at startup, and on Windows
-//! its installer downloaded, checked against the release key, and run once LARPlayer has quit.
-//! Nothing is installed without a click.
+//! its installer downloaded and run once LARPlayer has quit. Nothing is installed without a click.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +12,10 @@ const LATEST: &str = "https://api.github.com/repos/omarsaifuddin/LARPlayer/relea
 /// The only places a release's page and files are taken from.
 const PAGES: &str = "https://github.com/omarsaifuddin/LARPlayer/releases/";
 const FILES: &str = "https://github.com/omarsaifuddin/LARPlayer/releases/download/";
+/// Off for now: an update is trusted as far as GitHub and whoever can publish there. Turned on,
+/// every release needs its installer's `.minisig2` uploaded beside it (and the README should
+/// say how to check one).
+const REQUIRE_SIGNATURE: bool = false;
 /// The public half of the key releases are signed with (minisign, SLH-DSA). The secret half is
 /// kept off GitHub, so whoever can publish a release still can't publish an update.
 const RELEASE_KEY: &str = "U0wLzZkQZ1V3MSZn+veG0fBVmbv/y+/9hwrZ75b2MrViV4fE6PDhz3Ve";
@@ -24,8 +27,8 @@ pub struct Release {
     pub version: String,
     /// Where to read about it, and to get it by hand.
     pub page: String,
-    /// The Windows installer and its signature.
-    installer: Option<(String, String)>,
+    /// The Windows installer, and its signature if it has one.
+    installer: Option<(String, Option<String>)>,
 }
 
 impl Release {
@@ -79,8 +82,11 @@ fn newer_release(latest: &Value, current: &str) -> Option<Release> {
         let asset = latest["assets"].as_array()?.iter().find(|asset| asset["name"] == name.as_str())?;
         asset["browser_download_url"].as_str().filter(|url| url.starts_with(FILES)).map(str::to_owned)
     };
-    let installer = asset(installer_name(&version)).zip(asset(format!("{}.minisig2", installer_name(&version))));
-    // Until its installer has been signed, there's nothing here to offer.
+    let signature = asset(format!("{}.minisig2", installer_name(&version)));
+    let installer = asset(installer_name(&version))
+        .filter(|_| signature.is_some() || !REQUIRE_SIGNATURE)
+        .map(|url| (url, signature));
+    // With no installer this copy would run, there's nothing here to offer.
     if WINDOWS && installer.is_none() {
         return None;
     }
@@ -104,9 +110,12 @@ pub fn install(release: &Release) -> Result<()> {
     let installer = downloads.join(&name);
     let mut response = agent(Duration::from_secs(600)).get(url).call().context("the download failed")?;
     let bytes = response.body_mut().with_config().limit(LARGEST).read_to_vec()?;
-    let mut response = agent(Duration::from_secs(60)).get(signature).call().context("the download failed")?;
-    let signature = response.body_mut().with_config().limit(64 << 10).read_to_string()?;
-    verify(RELEASE_KEY, &bytes, &signature, &name)?;
+    if REQUIRE_SIGNATURE {
+        let signature = signature.as_ref().context("this release isn't signed")?;
+        let mut response = agent(Duration::from_secs(60)).get(signature).call().context("the download failed")?;
+        let signature = response.body_mut().with_config().limit(64 << 10).read_to_string()?;
+        verify(RELEASE_KEY, &bytes, &signature, &name)?;
+    }
     std::fs::write(&installer, bytes)?;
     run_after_exit(&script(std::process::id(), &installer, &folder, &std::env::current_exe()?))
 }
@@ -177,15 +186,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unsigned_or_outside_installer_is_not_offered() {
+    fn an_installer_from_elsewhere_is_not_offered() {
+        let found = newer_release(&release("v9.0.0", "https://example.com/"), "0.1.0");
+        // Off Windows the release is still announced, with only its page to go to.
+        assert_eq!(found.is_none(), WINDOWS);
+        assert!(found.is_none_or(|release| release.installer.is_none()));
+    }
+
+    #[test]
+    fn an_unsigned_installer_is_offered_only_while_signing_is_off() {
         let mut unsigned = release("v9.0.0", FILES);
         unsigned["assets"].as_array_mut().unwrap().pop();
-        for latest in [unsigned, release("v9.0.0", "https://example.com/")] {
-            let found = newer_release(&latest, "0.1.0");
-            // Elsewhere the release is still announced, with only its page to go to.
-            assert_eq!(found.is_none(), WINDOWS);
-            assert!(found.is_none_or(|release| release.installer.is_none()));
-        }
+        let installer = newer_release(&unsigned, "0.1.0").and_then(|release| release.installer);
+        assert_eq!(installer.is_some(), !REQUIRE_SIGNATURE);
     }
 
     /// Made by minisign 2.0.1 with a throwaway key, over a file holding `installer bytes`.
