@@ -51,7 +51,7 @@ trademarks belong to their owners.
 LARPlayer has no server of its own and collects nothing about you: no analytics or crash
 reports. It talks to these:
 
-| Where | What it's sent | When |
+| Where | What It Sends | When |
 |---|---|---|
 | The music sources you add | Your sign-in, your searches and what you play | While you use them |
 | Spotify, through its own player Soloist | Your Soloist key, your sign-in and what you play. LARPlayer downloads Soloist from Spotify and keeps it up to date, and it shows up as a device called LARPlayer on your network and in your Spotify apps while it runs | Only if you set it up, for accounts Spotify doesn't let play in other apps |
