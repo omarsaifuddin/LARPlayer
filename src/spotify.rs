@@ -87,6 +87,12 @@ pub fn sign_in() -> Result<SessionInfo> {
     })
 }
 
+/// Whether a song couldn't be opened because Spotify keeps its songs from other apps on this
+/// account. Only its own player (`crate::soloist`) can play them then.
+pub fn refused(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<AudioKeyError>() == Some(&AudioKeyError::Denied)
+}
+
 /// Wakes the browser login's listener so a cancelled sign-in returns.
 pub fn cancel_login() {
     OAuth::cancel_login(&login_path());
@@ -134,8 +140,12 @@ pub fn sign_out(username: &str) {
     let _ = std::fs::remove_file(login_path());
 }
 
+/// With a thread of its own, so connections are served between calls too: Spotify's access
+/// point hangs up on one that stops answering.
 fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("spotify")
         .enable_all()
         .build()
         .context("cannot start the Spotify runtime")
@@ -314,6 +324,25 @@ impl SpotifyProvider {
         Ok(found)
     }
 
+    /// The recording to play for a song, and its file: the song's own, or else the first
+    /// substitute Spotify can play in the account's country.
+    fn playable(&self, id: &str) -> Result<([u8; 16], [u8; 20])> {
+        let uri = format!("{TRACK_PREFIX}{id}");
+        let song = self
+            .metadata_map::<TrackMessage>(std::slice::from_ref(&uri), ExtensionKind::TrackV4)?
+            .remove(&uri)
+            .context("Spotify sent no track metadata")?;
+        if let Some(found) = recording(&song) {
+            return Ok(found);
+        }
+        let others = substitutes(&song);
+        let messages = self.metadata_map::<TrackMessage>(&others, ExtensionKind::TrackV4)?;
+        others
+            .iter()
+            .find_map(|uri| recording(messages.get(uri)?))
+            .context("Spotify has no playable file for this track")
+    }
+
     fn saved_tracks(&self) -> Result<Vec<NeutralTrack>> {
         let items = self.collection_items(COLLECTION_SET, "spotify:")?;
         let uris: Vec<String> = items
@@ -371,6 +400,15 @@ impl SpotifyProvider {
                 artist_from_message(&item.uri, &message, &self.id)
             })
             .collect())
+    }
+}
+
+/// Says what a refused key means for whoever wants to hear the song.
+fn explained(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<AudioKeyError>() {
+        Some(AudioKeyError::Premium) => anyhow::anyhow!("Spotify Premium is required to play this track"),
+        Some(AudioKeyError::Denied) => error.context("Spotify blocks other apps on this account"),
+        _ => error,
     }
 }
 
@@ -632,44 +670,30 @@ impl Provider for SpotifyProvider {
             .read_to_vec()?)
     }
 
+    fn sign_in_player(&self, port: u16) -> Result<()> {
+        self.runtime.block_on(spotifyapis::zeroconf::sign_in(&self.session, port))
+    }
+
     fn audio(&self, track: &NeutralTrack) -> Result<AudioStream> {
-        let uri = format!("spotify:track:{}", track.id.as_str());
+        let (gid, file) = self.playable(track.id.as_str())?;
         let (key, urls) = self.runtime.block_on(async {
-            let mut payloads = self
-                .session
-                .extended_metadata([(uri.as_str(), ExtensionKind::TrackV4)])
-                .await?;
-            let payload = payloads
-                .remove(&(ExtensionKind::TrackV4, uri.clone()))
-                .context("Spotify sent no track metadata")?;
-            let message: TrackMessage = payload.decode().context("reading the Spotify track")?;
-            let (_, file) =
-                vorbis(&message).context("Spotify has no playable file for this track")?;
-            let gid = message.gid.as_deref().context("invalid Spotify track id")?;
-            let gid: [u8; 16] = gid.try_into().context("invalid Spotify track id")?;
-            let file_id = hex(&file);
-            let key = self.keys.get(gid, file).await.map_err(|error| {
-                if error.downcast_ref::<AudioKeyError>() == Some(&AudioKeyError::Premium) {
-                    anyhow::anyhow!("Spotify Premium is required to play this track")
-                } else {
-                    error
-                }
-            })?;
-            let urls = self.session.audio_urls(&file_id).await?;
+            let key = self.keys.get(gid, file).await.map_err(explained)?;
+            let urls = self.session.audio_urls(&hex(&file)).await?;
             anyhow::Ok((key, urls))
         })?;
-        let url = urls.first().context("Spotify gave no CDN url")?;
-        let response = self
-            .agent
-            .get(url)
-            .header("Accept-Encoding", "identity")
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .call()?;
-        if !response.status().is_success() {
-            bail!("Spotify's audio server answered {}", response.status());
+        let mut response = Err(anyhow::anyhow!("Spotify gave no CDN url"));
+        for url in &urls {
+            response = self
+                .agent
+                .get(url)
+                .header("Accept-Encoding", "identity")
+                .call()
+                .context("Spotify's audio server didn't answer");
+            if response.is_ok() {
+                break;
+            }
         }
+        let response = response?;
         let length = response
             .headers()
             .get("content-length")
@@ -703,16 +727,19 @@ impl<R: Read> Read for Decrypted<R> {
     }
 }
 
-/// The best Vorbis file the track has: 320, then 160, then 96 kbps.
-fn vorbis(track: &TrackMessage) -> Option<(i32, [u8; 20])> {
-    for format in [2, 1, 0] {
-        if let Some(file) = track.file.iter().find(|file| file.format == Some(format))
-            && let Ok(id) = <[u8; 20]>::try_from(file.file_id())
-        {
-            return Some((format, id));
-        }
-    }
-    None
+/// The track's id and its best Vorbis file: 320, then 160, then 96 kbps.
+fn recording(track: &TrackMessage) -> Option<([u8; 16], [u8; 20])> {
+    let file = [2, 1, 0].into_iter().find_map(|format| {
+        let file = track.file.iter().find(|file| file.format == Some(format))?;
+        file.file_id().try_into().ok()
+    })?;
+    Some((track.gid().try_into().ok()?, file))
+}
+
+/// The recordings Spotify names in place of a track it has no files for.
+fn substitutes(track: &TrackMessage) -> Vec<String> {
+    let ids = track.alternative.iter().filter_map(|other| spotifyapis::id::base62(other.gid()));
+    ids.map(|id| format!("{TRACK_PREFIX}{id}")).collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -752,6 +779,11 @@ fn best_image(images: &[Image]) -> Option<String> {
         .and_then(image_url)
 }
 
+/// An album's cover, from either of the places Spotify puts it.
+fn album_image(album: &AlbumMessage) -> Option<String> {
+    best_image(&album.cover).or_else(|| best_image(&album.cover_group.as_ref()?.image))
+}
+
 fn join_names<'a>(mut names: impl Iterator<Item = &'a str>) -> String {
     let mut joined = names.next().unwrap_or_default().to_owned();
     for name in names {
@@ -785,7 +817,7 @@ pub(crate) fn track_from_message(
         .and_then(spotifyapis::id::base62)
         .unwrap_or_default();
     let cover = album
-        .and_then(|album| best_image(&album.cover))
+        .and_then(album_image)
         .map(|url| CoverKey::new(source.clone(), url));
     Some(NeutralTrack {
         id: TrackId::new(source.clone(), id),
@@ -822,14 +854,7 @@ pub(crate) fn album_from_message(
     starred: Option<String>,
 ) -> Option<NeutralAlbum> {
     let id = uri.strip_prefix(ALBUM_PREFIX)?;
-    let cover = best_image(&album.cover)
-        .or_else(|| {
-            album
-                .cover_group
-                .as_ref()
-                .and_then(|group| best_image(&group.image))
-        })
-        .map(|url| CoverKey::new(source.clone(), url));
+    let cover = album_image(album).map(|url| CoverKey::new(source.clone(), url));
     Some(NeutralAlbum {
         id: AlbumId::new(source.clone(), id),
         name: album
@@ -897,6 +922,66 @@ pub(crate) fn artist_from_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spotifyapis::proto::extended_metadata::ImageGroup;
+
+    #[test]
+    fn a_song_has_its_albums_cover_wherever_spotify_puts_it() {
+        let images = || vec![Image { file_id: Some(vec![0xab, 0x67].into()), width: Some(300), ..Image::default() }];
+        let albums = [
+            AlbumMessage { cover: images(), ..AlbumMessage::default() },
+            AlbumMessage { cover_group: Some(ImageGroup { image: images() }), ..AlbumMessage::default() },
+        ];
+        for album in albums {
+            let track = TrackMessage { album: Some(album), ..TrackMessage::default() };
+            let source = SourceId::new("spotify");
+            let row = track_from_message("spotify:track:x", &track, &source, None).unwrap();
+            assert_eq!(row.cover.unwrap().id, format!("{IMAGE_CDN}ab67"));
+        }
+    }
+
+    #[test]
+    fn a_refused_key_says_what_it_means_and_offers_spotifys_player() {
+        let error = explained(AudioKeyError::Denied.into());
+        assert!(refused(&error));
+        assert_eq!(error.to_string(), "Spotify blocks other apps on this account");
+        assert!(!refused(&explained(AudioKeyError::Throttled.into())));
+        assert!(!refused(&explained(AudioKeyError::Premium.into())));
+    }
+
+    /// The access point drops a connection that stops answering its pings, so songs after the
+    /// first got no key: it has to be served while nobody's asking for anything.
+    #[test]
+    fn connections_are_served_between_calls() {
+        let runtime = runtime().unwrap();
+        let (served, done) = std::sync::mpsc::channel();
+        runtime.block_on(async {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                served.send(()).ok();
+            });
+        });
+        assert!(done.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    /// Spotify leaves the files out of a song that isn't sold in the account's country and names
+    /// the recordings that are.
+    #[test]
+    fn a_song_without_files_plays_a_substitute() {
+        use spotifyapis::proto::extended_metadata::{AudioFile, TrackReference};
+        let song = TrackMessage {
+            gid: Some(vec![1; 16].into()),
+            alternative: vec![TrackReference { gid: Some(vec![0; 16].into()) }, TrackReference { gid: None }],
+            ..Default::default()
+        };
+        assert_eq!(recording(&song), None);
+        assert_eq!(substitutes(&song), [format!("spotify:track:{}", "0".repeat(22))]);
+        let other = TrackMessage {
+            gid: Some(vec![2; 16].into()),
+            file: vec![AudioFile { file_id: Some(vec![3; 20].into()), format: Some(1), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(recording(&other), Some(([2; 16], [3; 20])));
+    }
 
     #[test]
     fn repeated_tracks_survive_metadata_lookup() {

@@ -35,6 +35,7 @@ reports. It talks to these:
 | Where | What it's sent | When |
 |---|---|---|
 | The music sources you add | Your sign-in, your searches and what you play | While you use them |
+| Spotify, through its own player Soloist | Your Soloist key, your sign-in and what you play. LARPlayer downloads Soloist from Spotify and keeps it up to date, and it shows up as a device called LARPlayer on your network and in your Spotify apps while it runs | Only if you set it up, for accounts Spotify doesn't let play in other apps |
 | Discord, through its app on your computer | The song's title and artist, how far in you are, and its cover's public link on Spotify, Tidal or YouTube Music. The album and the source too, if you turn those on | While a song plays. **On** unless you turn it off |
 | Discord | A public link to the cover on your own server. **The link contains the server's address** | Only if you turn on *Show covers from your Subsonic server* |
 | Apple (itunes.apple.com) | The song's artist and album, to find a cover for Discord | Only if you turn on *find the cover on iTunes* |
@@ -115,6 +116,12 @@ Tidal, Spotify and YouTube Music accounts can be added from the same menu, and t
 in the credential store too. Cancelling a sign-in discards it. Removing a source clears that
 account's queued tracks and credentials. If `config.json` is ever damaged, LARPlayer keeps the
 accounts it can still read, and a copy of the damaged file beside it.
+
+If Spotify won't let your account play in other apps, LARPlayer offers to use Soloist, Spotify's
+own background player, when you play a song. It needs Spotify Premium and a key you get from
+[Spotify's site](https://developer.spotify.com/dashboard/soloist). Soloist keeps the key and its
+sign-in in its own folder (`%LOCALAPPDATA%\LARPlayer\soloist` on Windows), and choosing **Spotify's
+own player… → Stop using Soloist** in the source menu deletes them.
 
 While testing, set `LARPLAYER_DEV_SECRETS=1` (or use `scripts/bundle-macos.sh --dev-secrets`) to
 keep passwords and tokens in a plain-text `dev-secrets.json` in the config folder instead of the

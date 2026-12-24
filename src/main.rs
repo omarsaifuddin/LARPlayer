@@ -25,6 +25,7 @@ mod musicbrainz;
 mod palette;
 mod provider;
 mod queue;
+mod soloist;
 mod sources;
 mod spotify;
 mod spotify_home;

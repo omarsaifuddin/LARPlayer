@@ -429,6 +429,11 @@ pub trait Provider: Send + Sync {
 
     fn audio(&self, track: &Track) -> Result<AudioStream>;
 
+    /// Signs the service's own player, listening on this local port, in as this account.
+    fn sign_in_player(&self, _port: u16) -> Result<()> {
+        anyhow::bail!("this source has no player of its own")
+    }
+
     /// The song's lyrics, if the source has any of its own.
     fn lyrics(&self, _track: &Track) -> Result<Option<crate::lyrics::Lyrics>> {
         Ok(None)

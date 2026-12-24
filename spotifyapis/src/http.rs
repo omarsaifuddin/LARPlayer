@@ -384,7 +384,7 @@ pub fn media_client() -> Result<&'static Client> {
         .map_err(|error| anyhow::anyhow!("cannot build the Spotify media client: {error}"))
 }
 
-fn initialize_tls() {
+pub(crate) fn initialize_tls() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }

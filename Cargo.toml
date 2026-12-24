@@ -1,6 +1,6 @@
 [package]
 name = "larplayer"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "A music player for local files and Navidrome/Subsonic servers, built with GPUI. Behaviour follows Lollypop."
 license = "GPL-3.0-or-later"
@@ -25,6 +25,8 @@ spotifyapis = { path = "spotifyapis" }
 ytmusic = { path = "vendor/ytmusic" }
 webview = { git = "https://github.com/sonorahq/sonora", rev = "7c443ec", package = "webview" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "net", "fs", "io-util", "macros", "process", "sync", "time"] }
+# Already in the tree through spotifyapis: Soloist takes its commands over a WebSocket.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 dirs = "7"
 fastrand = "2"
 # Already in the tree through GPUI; used to find a cover's colours.
@@ -76,7 +78,7 @@ gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb
 
 # LiquidGlass's own WebGL shaders, run on GPUI's D3D11 device for the Aero bubbles.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 # The window's HWND, to give it the theme's icon (already in the tree through GPUI).
 raw-window-handle = "0.6"
 # The patched D3D11 renderer's device and external images (vendor/gpui).

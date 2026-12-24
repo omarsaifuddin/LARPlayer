@@ -876,6 +876,7 @@ enum View {
 
 mod navigation;
 mod shelves;
+mod soloist;
 use shelves::ShelfScroll;
 
 enum List {
@@ -1397,6 +1398,13 @@ struct Main {
     tidal_login: Option<TidalLogin>,
     spotify_login: Option<SpotifyLogin>,
     youtube_login: Option<YouTubeLogin>,
+    /// Spotify's own player, once a song has needed it, and the screen that sets it up.
+    soloist: Option<soloist::Soloist>,
+    soloist_setup: Option<soloist::SoloistSetup>,
+    /// The current song plays there rather than on `audio`.
+    remote: bool,
+    /// The account that needs it set up to play the song `play_error` is about.
+    soloist_offer: Option<SourceId>,
     /// A provider sign-in's thread, Tidal or Spotify, until it answers.
     login_poll: Option<std::sync::mpsc::Receiver<Result<(config::SourceConfig, String), String>>>,
     search: Entity<TextInput>,
@@ -1446,8 +1454,9 @@ struct Main {
     /// The album's accent this frame, for bars and highlights (LARPlayer's pink with no album).
     accent: Rgba,
     /// Playback as the player bar and Now Playing last drew it: the song, the whole
-    /// second its clock and bar are on, whether it's playing and whether it's loading.
-    playback_last: (Option<TrackId>, u64, bool, bool),
+    /// second its clock and bar are on, whether it's playing, whether it's loading and what
+    /// that's waiting for.
+    playback_last: (Option<TrackId>, u64, bool, bool, Option<&'static str>),
     /// The slider being dragged: what a move does with the pointer's x. A drag follows the
     /// pointer anywhere in the window until the button's let go, so passing over another
     /// slider doesn't move that one.
@@ -1591,6 +1600,10 @@ impl Main {
             tidal_login: None,
             spotify_login: None,
             youtube_login: None,
+            soloist: None,
+            soloist_setup: None,
+            remote: false,
+            soloist_offer: None,
             login_poll: None,
             search,
             search_seq: 0,
@@ -1647,7 +1660,7 @@ impl Main {
             opening: None,
             started: Instant::now(),
             accent: palette::ACCENT,
-            playback_last: (None, 0, false, false),
+            playback_last: (None, 0, false, false, None),
             drag: None,
             sidebar_dragged: false,
             sidebar_slide: None,
@@ -2413,6 +2426,7 @@ impl Main {
             self.stop(cx);
         }
         self.queue.remove_source(id);
+        self.drop_soloist(id, cx);
         if matches!(&self.prefetch, Prefetch::Opening(t) | Prefetch::Ready(t, _) if t.source() == id) {
             self.prefetch = Prefetch::None;
         }
@@ -4595,6 +4609,9 @@ impl Main {
             if audio.seeking || was_live {
                 audio.player = Arc::new(rodio::Player::connect_new(audio._device.mixer()));
                 audio.player.set_volume(self.settings.volume.powi(3));
+                // Paused until `start`, like a cleared one: otherwise a song that can't be
+                // opened would count as finished, and its error would go with it.
+                audio.player.pause();
                 audio.seeking = false;
                 audio.queued_seek = None;
             }
@@ -4602,7 +4619,20 @@ impl Main {
         self.appended = None;
         self.loading = None;
         self.play_error = None;
+        self.soloist_offer = None;
+        self.remote = false;
         cx.notify();
+        if let Some(song) = &song
+            && let Some(player) = self.soloist_for(song.id.source())
+        {
+            player.play(song.id.as_str(), soloist::length(song));
+            self.loading = Some(song.id.clone());
+            self.remote = true;
+            return;
+        }
+        if let Some(soloist) = &self.soloist {
+            soloist.player().stop();
+        }
         let Some(song) = song else { return };
         match std::mem::take(&mut self.prefetch) {
             Prefetch::Ready(id, track) if id == song.id => return self.start(song, track, cx),
@@ -4658,6 +4688,10 @@ impl Main {
                 self.loading = None;
                 self.status = format!("Can't play {}: {e:#}", song.title).into();
                 self.play_error = Some(format!("Can't play: {e:#}").into());
+                if crate::spotify::refused(&e) && crate::soloist::supported() {
+                    self.play_error = Some(e.to_string().into());
+                    self.soloist_offer = Some(song.id.source().clone());
+                }
                 cx.notify();
             }
             Err(_) => {} // a failed prefetch just means opening it again later
@@ -4789,22 +4823,24 @@ impl Main {
     }
 
     /// What the player bar and Now Playing page show of playback: the song, the whole
-    /// second the bar and clock are on, whether it's playing, and whether a new song is
-    /// loading. Ticking only notifies when one of these changes, so playback doesn't
-    /// rebuild the whole page four times a second with the same picture.
-    fn playback_shown(&self) -> (Option<TrackId>, u64, bool, bool) {
+    /// second the bar and clock are on, whether it's playing, whether a new song is loading
+    /// and what that's waiting for. Ticking only notifies when one of these changes, so
+    /// playback doesn't rebuild the whole page four times a second with the same picture.
+    fn playback_shown(&self) -> (Option<TrackId>, u64, bool, bool, Option<&'static str>) {
         let (position, playing) = self.playback();
         (
             self.queue.current().map(|s| s.id.clone()),
             position.as_secs(),
             playing,
             self.loading.is_some(),
+            self.soloist_note(),
         )
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.poll_youtube_login(cx);
         self.drain_login_poll(cx);
+        self.tick_soloist_setup(cx);
         self.tick_playback(cx);
         let now = self.playback_shown();
         if now != self.playback_last {
@@ -4814,6 +4850,9 @@ impl Main {
     }
 
     fn tick_playback(&mut self, cx: &mut Context<Self>) {
+        if self.remote {
+            return self.tick_soloist(cx);
+        }
         let Some(audio) = &self.audio else { return };
         let (paused, queued, pos) = (
             audio.player.is_paused(),
@@ -4883,6 +4922,14 @@ impl Main {
         if have || self.appended.is_some() {
             return;
         }
+        if crate::soloist::ready(next.id.source()) {
+            // Spotify's player opens its own songs, but takes a few seconds to start. One that
+            // has failed is only started again for a song that's wanted now.
+            if self.soloist.is_none() {
+                self.soloist_for(next.id.source());
+            }
+            return;
+        }
         self.prefetch = Prefetch::Opening(next.id.clone());
         self.open_track(next, cx);
     }
@@ -4910,6 +4957,17 @@ impl Main {
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
         self.listening.last = None;
         self.play_seq += 1;
+        if self.remote {
+            if let Some(soloist) = &self.soloist
+                && self.loading.is_none()
+            {
+                match soloist.player().position() {
+                    (_, true) => soloist.player().pause(),
+                    (_, false) => soloist.player().resume(),
+                }
+            }
+            return cx.notify();
+        }
         let Some(audio) = &self.audio else { return };
         if audio.player.empty() {
             if self.loading.is_none() {
@@ -4933,9 +4991,7 @@ impl Main {
 
     fn prev(&mut self, cx: &mut Context<Self>) {
         self.play_seq += 1;
-        if let Some(audio) = &self.audio
-            && audio.player.get_pos() > Duration::from_millis(queue::PREVIOUS_THRESHOLD_MS)
-        {
+        if self.position() > Duration::from_millis(queue::PREVIOUS_THRESHOLD_MS) {
             self.seek(Duration::ZERO, cx);
             return;
         }
@@ -4973,12 +5029,17 @@ impl Main {
             return;
         }
         self.listening.last = None;
-        let (Some(audio), Some(song)) = (&mut self.audio, self.queue.current()) else {
-            return;
-        };
+        let Some(song) = self.queue.current() else { return };
         let end = Duration::from_secs(song.duration as u64).saturating_sub(Duration::from_secs(1));
-        if audio.player.empty() { return; }
         let to = to.min(end);
+        if self.remote {
+            if let Some(soloist) = &self.soloist {
+                soloist.player().seek(to);
+            }
+            return cx.notify();
+        }
+        let Some(audio) = &mut self.audio else { return };
+        if audio.player.empty() { return; }
         if audio.seeking {
             audio.queued_seek = Some(to);
             return;
@@ -5021,6 +5082,9 @@ impl Main {
         self.settings.volume = self.settings.volume.clamp(0., 1.);
         if let Some(audio) = &self.audio {
             audio.player.set_volume(self.settings.volume.powi(3));
+        }
+        if let Some(soloist) = &self.soloist {
+            soloist.player().set_volume(self.settings.volume);
         }
     }
 
@@ -6068,6 +6132,9 @@ impl Main {
 
     /// The position and whether it's playing, for lyrics and the bar.
     fn playback(&self) -> (Duration, bool) {
+        if let Some(soloist) = self.soloist.as_ref().filter(|_| self.remote) {
+            return soloist.player().position();
+        }
         self.audio.as_ref().map_or((Duration::ZERO, false), |a| {
             (
                 a.player.get_pos(),
@@ -6082,7 +6149,7 @@ impl Main {
             return;
         }
         let (position, playing) = self.playback();
-        let loaded = self.audio.as_ref().is_some_and(|a| !a.player.empty());
+        let loaded = self.remote || self.audio.as_ref().is_some_and(|a| !a.player.empty());
         self.media
             .update(self.queue.current().filter(|_| loaded), position, playing);
     }
@@ -6111,6 +6178,9 @@ impl Main {
 
     fn on_play(&mut self, _: &Play, _: &mut Window, cx: &mut Context<Self>) {
         self.play_seq += 1;
+        if self.remote && self.playback().1 {
+            return;
+        }
         if self.audio.as_ref().is_some_and(|a| !a.player.empty()) {
             self.audio.as_ref().unwrap().player.play();
             cx.notify();
@@ -6543,6 +6613,9 @@ impl Main {
                 crate::provider::SourceKind::Local | crate::provider::SourceKind::Subsonic
             )
         });
+        let spotify = self.sources.active().filter(|p| {
+            p.kind() == crate::provider::SourceKind::Spotify && crate::soloist::supported()
+        });
         let refresh_label = if self.sources.active().is_some_and(|p| p.kind() == crate::provider::SourceKind::Subsonic) {
             "Refresh library"
         } else {
@@ -6657,6 +6730,22 @@ impl Main {
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.source_menu_open = false;
                             this.rescan(cx);
+                        })),
+                )
+            })
+            .when_some(spotify, |d, spotify| {
+                d.child(
+                    div()
+                        .id("source-soloist")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(glass()))
+                        .child("Spotify's own player…")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.source_menu_open = false;
+                            this.show_soloist_setup(spotify.id().clone(), window, cx);
                         })),
                 )
             })
@@ -8020,16 +8109,41 @@ impl Main {
                                                 this.show_now_playing(cx)
                                             })),
                                     )
-                                    .map(|d| match self.play_error.clone() {
-                                        Some(error) => d.max_w(px(480.)).child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(self.accent)
-                                                .line_clamp(2)
-                                                .text_ellipsis()
-                                                .child(error),
-                                        ),
-                                        None => {
+                                    .map(|d| match (self.play_error.clone(), self.soloist_note()) {
+                                        (Some(error), _) => d
+                                            .max_w(px(480.))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(self.accent)
+                                                    .line_clamp(if self.soloist_offer.is_some() { 1 } else { 2 })
+                                                    .text_ellipsis()
+                                                    .child(error),
+                                            )
+                                            .when_some(self.soloist_offer.clone(), |d, source| {
+                                                d.child(
+                                                    div().flex().child(
+                                                        div()
+                                                            .id("soloist-offer")
+                                                            .text_xs()
+                                                            .underline()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.text_color(self.accent))
+                                                            .child(if crate::soloist::ready(&source) {
+                                                                "Check Spotify's player…"
+                                                            } else {
+                                                                "Use Spotify's own player…"
+                                                            })
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                this.show_soloist_setup(source.clone(), window, cx)
+                                                            })),
+                                                    ),
+                                                )
+                                            }),
+                                        (None, Some(note)) => {
+                                            d.max_w(px(480.)).child(div().text_xs().text_color(dim()).truncate().child(note))
+                                        }
+                                        (None, None) => {
                                             d.child(self.artist_and_album(song.as_ref(), cx))
                                         }
                                     }),
@@ -8601,7 +8715,8 @@ impl Render for Main {
                 && self.login.is_none()
                 && self.tidal_login.is_none()
                 && self.spotify_login.is_none()
-                && self.youtube_login.is_none();
+                && self.youtube_login.is_none()
+                && self.soloist_setup.is_none();
             if !lyrics_tab {
                 overlay.borrow_mut().hide();
             }
@@ -8613,12 +8728,7 @@ impl Render for Main {
         #[cfg(windows)]
         theme_icon(window, self.settings.theme);
         let (position, playing) = self.playback();
-        self.playback_last = (
-            self.queue.current().map(|s| s.id.clone()),
-            position.as_secs(),
-            playing,
-            self.loading.is_some(),
-        );
+        self.playback_last = self.playback_shown();
         let song = self.queue.current().filter(|_| {
             self.settings.discord && playing && self.loading.is_none()
         });
@@ -8706,6 +8816,9 @@ impl Render for Main {
         }
         if self.youtube_login.is_some() {
             return root.child(self.youtube_login_view(cx));
+        }
+        if self.soloist_setup.is_some() {
+            return root.child(self.soloist_setup_view(cx));
         }
         if self.welcome {
             return root.child(self.welcome_view(cx));

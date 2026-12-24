@@ -10,7 +10,9 @@ the program is built with.
 Portions of this project are adapted from Sonora
 (https://github.com/sonorahq/sonora), Copyright its contributors, licensed
 under the GNU General Public License, version 3 or later. The `spotifyapis`
-crate is copied from Sonora and adapted for LARPlayer; the YouTube Music
+crate is copied from Sonora and adapted for LARPlayer, and its sign-in for
+Spotify's Soloist (`spotifyapis/src/zeroconf.rs`) comes from Sonora's `soloist`
+crate, which `src/soloist.rs` also learnt from; the YouTube Music
 provider uses Sonora's `ytmusic-rs` client and `webview` crate. The home pages,
 moods and radio of YouTube Music and Spotify (`src/youtube_home.rs`, `src/spotify_home.rs`)
 are ported from Sonora's providers, Tidal's manifest reader (`src/tidal/manifest.rs`) is

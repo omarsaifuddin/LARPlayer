@@ -237,6 +237,7 @@ impl Sources {
         if let Some(source) = self.config.source(id).cloned() {
             if source.kind == SourceKind::Spotify {
                 crate::spotify::sign_out(&source.user);
+                crate::soloist::forget(id);
             }
             if source.kind == SourceKind::Local {
                 if let Some(provider) = self.providers.get(id) { provider.before_removal(); }
