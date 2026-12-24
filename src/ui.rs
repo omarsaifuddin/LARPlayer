@@ -296,7 +296,7 @@ fn glass_over_covers(
             opacity: 1.,
         });
         for (c, r, pixels) in &fitted {
-            let Some(pixels) = pixels else { continue };
+            let Some(pixels) = pixels.as_ref().filter(|_| !c.drawn) else { continue };
             if !touching(b, *r, crate::liquid_glass::SHADOW_PAD) {
                 continue;
             }
@@ -481,6 +481,10 @@ impl AeroParts {
         let drawn_covers = drawn(&cover_lenses);
         for ((b, lens), covers) in near.iter().zip(&drawn_covers).zip(&touched) {
             for cover in covers {
+                if cover.drawn {
+                    over.extend(cover.clips().into_iter().map(|row| film(b, MAIN_SMOKE, clip(row))));
+                    continue;
+                }
                 let circle = cover.round.then(|| {
                     // A pixel past the picture's soft edge: cut at the edge itself, the two
                     // blends leave a hairline of the picture round the bubble's view of it.
@@ -533,12 +537,19 @@ struct ShownCover {
     image: Arc<Image>,
     /// An artist's picture, a circle.
     round: bool,
+    /// A drawn control: the bubbles' film goes over its shape, but their glass leaves it be.
+    drawn: bool,
 }
+
 
 impl ShownCover {
     /// Where bubbles go over this cover, for what can only clip to rectangles: what shows of
-    /// it, or a circle's rows.
+    /// it, or a circle's rows. A drawn control's are its own rows: what's round it
+    /// shows the film already on the bubble beneath.
     fn clips(&self) -> Vec<Bounds<Pixels>> {
+        if self.drawn {
+            return self.drawn_rows();
+        }
         if !self.round {
             return vec![self.shown];
         }
@@ -556,16 +567,50 @@ impl ShownCover {
             })
             .collect()
     }
+
+    fn drawn_rows(&self) -> Vec<Bounds<Pixels>> {
+        let Some(pixels) = cover_pixels(&self.image, false) else { return Vec::new() };
+        let texel = f32::from(self.full.size.width) / pixels.width() as f32;
+        let solid = |x: u32, y: u32| pixels.get_pixel(x, y).0[3] > 96;
+        let mut rows = Vec::new();
+        for row in 0..f32::from(self.full.size.height) as u32 {
+            let y = (((row as f32 + 0.5) / texel) as u32).min(pixels.height() - 1);
+            let mut from = None;
+            for x in 0..=pixels.width() {
+                let inside = x < pixels.width() && solid(x, y);
+                match from {
+                    None if inside => from = Some(x),
+                    Some(start) if !inside => {
+                        let strip = Bounds::new(
+                            self.full.origin + point(px(start as f32 * texel), px(row as f32)),
+                            size(px((x - start) as f32 * texel), px(1.)),
+                        )
+                        .intersect(&self.shown);
+                        if strip.size.width > px(0.) && strip.size.height > px(0.) {
+                            rows.push(strip);
+                        }
+                        from = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        rows
+    }
 }
 
 /// Notes where a picture is painted, for the bubbles to pass over it.
 fn mark_cover(image: Arc<Image>, round: bool) -> impl IntoElement {
+    mark(image, round, false)
+}
+
+fn mark(image: Arc<Image>, round: bool, drawn: bool) -> impl IntoElement {
     canvas(
         move |full, window, _| {
             let shown = window.content_mask().bounds.intersect(&full);
             if shown.size.width > px(0.) && shown.size.height > px(0.) {
                 COVERS.with_borrow_mut(|covers| {
-                    covers.push(ShownCover { shown, full, image, round })
+                    covers.push(ShownCover { shown, full, image, round, drawn })
                 });
             }
         },
@@ -3752,7 +3797,11 @@ impl Main {
                     .items_center()
                     .gap_4()
                     .child(about)
-                    .child(self.heart("np-like", song.starred.is_some(), 30., cx)),
+                    .child(self.heart("np-like", song.starred.is_some(), 30., cx).when(aero(), |d| {
+                        let kind = if song.starred.is_some() { Control::Hearted } else { Control::Heart };
+                        let picture = kind.picture(Theme::Aero, 60, self.control_tint());
+                        d.relative().child(mark(picture, false, true))
+                    })),
             )
             .child(
                 canvas(
@@ -7570,14 +7619,19 @@ impl Main {
             }))
     }
 
-    /// One of the theme's drawn controls, in its colour.
-    fn control(&self, kind: Control, side: f32) -> impl IntoElement + use<> {
-        let theme = self.settings.theme;
-        let tint = match theme {
+    /// The theme's colour for its drawn controls.
+    fn control_tint(&self) -> Hsla {
+        match self.settings.theme {
             Theme::Aero => gpui::hsla(self.aero_hue(), 1., 0.5, 1.),
             // Where the accent is heading, not each step of its blend: every colour is drawn anew.
             _ => self.backdrop.to.accent.into(),
-        };
+        }
+    }
+
+    /// One of the theme's drawn controls, in its colour.
+    fn control(&self, kind: Control, side: f32) -> impl IntoElement + use<> {
+        let theme = self.settings.theme;
+        let tint = self.control_tint();
         canvas(
             |_, _, _| {},
             move |b, _, window, _| {
@@ -7610,7 +7664,7 @@ impl Main {
             .id(id)
             .flex_none()
             .cursor_pointer()
-            .opacity(0.9)
+            .opacity(0.92)
             .hover(|s| s.opacity(1.))
             .active(|s| s.opacity(0.7))
             .child(self.control(if liked { Control::Hearted } else { Control::Heart }, side))
@@ -10744,7 +10798,7 @@ impl Render for Shell {
                                                 Some(gpui::ContentMask { bounds: clip }),
                                                 |window| {
                                                     // Glass per row of a circle would be far too many panes.
-                                                    if bend_covers && !cover.round {
+                                                    if bend_covers && !cover.round && !cover.drawn {
                                                         aero::paint_glass(&near, bounds.origin, window);
                                                     }
                                                     aero::paint_bubbles(
@@ -10784,7 +10838,7 @@ impl Render for Shell {
                                 if near.is_empty() {
                                     continue;
                                 }
-                                let fit = bend_covers
+                                let fit = (bend_covers && !cover.drawn)
                                     .then(|| cover_pixels(&cover.image, cover.round))
                                     .flatten()
                                     .map(|pixels| {
@@ -10811,13 +10865,16 @@ impl Render for Shell {
                                 for ((b, lens), touched) in
                                     near.iter().zip(&lenses).zip(&covers_touched)
                                 {
-                                    for shown in touched.iter().flat_map(ShownCover::clips) {
+                                    for (shown, drawn) in touched
+                                        .iter()
+                                        .flat_map(|c| c.clips().into_iter().map(|clip| (clip, c.drawn)))
+                                    {
                                         window.with_content_mask(
                                             Some(gpui::ContentMask { bounds: shown }),
                                             |window| {
                                                 aero::paint_bubbles(
                                                     std::slice::from_ref(b),
-                                                    std::slice::from_ref(lens),
+                                                    if drawn { &[] } else { std::slice::from_ref(lens) },
                                                     MAIN_SMOKE,
                                                     bounds.origin,
                                                     window,
@@ -12050,6 +12107,7 @@ mod round_cover_tests {
             full: square(0., 100.),
             image: Arc::new(Image::from_bytes(gpui::ImageFormat::Png, Vec::new())),
             round: true,
+            drawn: false,
         };
         let rows = cover.clips();
         assert_eq!(rows.len(), 50);
@@ -12057,6 +12115,16 @@ mod round_cover_tests {
             let (x, y) = (f32::from(row.origin.x) - 60., f32::from(row.origin.y) + 0.5 - 50.);
             assert!(y > 0. && x.hypot(y) <= 50.01, "a row starts on the circle, not the square's corner");
         }
+        let heart = ShownCover {
+            shown: Bounds::new(point(px(10.), px(20.)), size(px(30.), px(30.))),
+            full: Bounds::new(point(px(10.), px(20.)), size(px(30.), px(30.))),
+            image: Control::Hearted.picture(Theme::Aero, 90, gpui::red()),
+            round: false,
+            drawn: true,
+        };
+        let rows = heart.clips();
+        let width = |y: f32| rows.iter().filter(|r| r.origin.y == px(y)).map(|r| f32::from(r.size.width)).sum::<f32>();
+        assert!(width(30.) > 20. && width(43.) < 14. && width(20.) == 0., "film follows the heart, not its box");
         let mut pixels = image::RgbaImage::from_pixel(40, 20, image::Rgba([9, 9, 9, 255]));
         clear_outside_circle(&mut pixels);
         assert_eq!([pixels.get_pixel(20, 10).0[3], pixels.get_pixel(10, 0).0[3], pixels.get_pixel(0, 10).0[3]], [255, 0, 0]);

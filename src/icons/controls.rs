@@ -3,9 +3,12 @@
 //! for Ribbon.
 use super::{Key, cached, padded};
 use crate::config::Theme;
-use gpui::{Hsla, RenderImage, Rgba};
+use gpui::{Hsla, Image, ImageFormat, RenderImage, Rgba};
 use resvg::{tiny_skia, usvg};
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+
+/// The hue (degrees) Aero's set is drawn in.
+const DRAWN_HUE: f32 = 200.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
@@ -38,35 +41,65 @@ impl Control {
     /// its hue, as the sliders do, and a liked heart in album colours is all of it. Steel
     /// stays steel.
     pub fn image(self, theme: Theme, side: u32, tint: Hsla) -> Arc<RenderImage> {
-        // Only what changes the picture, so each is drawn once.
-        let colour = match (theme, self) {
+        let colour = self.colour(theme, tint);
+        cached(Key::Control(self, theme, side, colour), || {
+            let pixels = self.pixels(theme, side, colour);
+            padded(side, side, |x, y| {
+                let [r, g, b, a] = pixels.get_pixel(x, y).0;
+                image::Rgba([b, g, r, a])
+            })
+        })
+    }
+
+    /// The same as a picture, whose shape the bubbles' film goes over.
+    pub fn picture(self, theme: Theme, side: u32, tint: Hsla) -> Arc<Image> {
+        thread_local!(static PICTURES: RefCell<HashMap<(Control, Theme, u32, [u16; 3]), Arc<Image>>> = RefCell::default());
+        let colour = self.colour(theme, tint);
+        PICTURES.with_borrow_mut(|pictures| {
+            pictures
+                .entry((self, theme, side, colour))
+                .or_insert_with(|| {
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    self.pixels(theme, side, colour).write_to(&mut png, image::ImageFormat::Png).expect("PNG in memory");
+                    Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner()))
+                })
+                .clone()
+        })
+    }
+
+    /// Only what of `tint` changes the icon, so each is drawn once.
+    fn colour(self, theme: Theme, tint: Hsla) -> [u16; 3] {
+        match (theme, self) {
             (Theme::Aero, _) => [(tint.h * 360.).round() as u16, 0, 0],
             (Theme::Album, Self::Hearted) => {
                 let c = Rgba::from(tint);
                 [c.r, c.g, c.b].map(|v| (v * 255.).round() as u16)
             }
             _ => [0; 3],
-        };
-        cached(Key::Control(self, theme, side, colour), || {
-            let tree = usvg::Tree::from_str(self.svg(theme), &usvg::Options::default()).expect("control SVG");
-            let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
-            let scale = side as f32 / 24.;
-            resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
-            padded(side, side, |x, y| {
-                let x = if self == Self::On { side - 1 - x } else { x };
-                let p = pixels.pixel(x, y).unwrap().demultiply();
-                let [r, g, b] = match (theme, self) {
-                    (Theme::Aero, _) => {
-                        let [r, g, b] = [p.red(), p.green(), p.blue()].map(|v| f32::from(v) / 255.);
-                        let hue = f32::from(colour[0]) / 360.;
-                        let c = Rgba::from(Hsla { h: hue, ..Hsla::from(Rgba { r, g, b, a: 1. }) });
-                        [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
-                    }
-                    (Theme::Album, Self::Hearted) => colour.map(|v| v as u8),
-                    _ => [p.red(), p.green(), p.blue()],
-                };
-                image::Rgba([b, g, r, p.alpha()])
-            })
+        }
+    }
+
+    fn pixels(self, theme: Theme, side: u32, colour: [u16; 3]) -> image::RgbaImage {
+        let tree = usvg::Tree::from_str(self.svg(theme), &usvg::Options::default()).expect("control SVG");
+        let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
+        let scale = side as f32 / 24.;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
+        image::RgbaImage::from_fn(side, side, |x, y| {
+            let x = if self == Self::On { side - 1 - x } else { x };
+            let p = pixels.pixel(x, y).unwrap().demultiply();
+            let [r, g, b] = match (theme, self) {
+                (Theme::Aero, _) => {
+                    let [r, g, b] = [p.red(), p.green(), p.blue()].map(|v| f32::from(v) / 255.);
+                    let drawn = Hsla::from(Rgba { r, g, b, a: 1. });
+                    // Turned, not replaced: the glass deepens in hue toward its edge.
+                    let h = (drawn.h + (f32::from(colour[0]) - DRAWN_HUE) / 360.).rem_euclid(1.);
+                    let c = Rgba::from(Hsla { h, ..drawn });
+                    [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
+                }
+                (Theme::Album, Self::Hearted) => colour.map(|v| v as u8),
+                _ => [p.red(), p.green(), p.blue()],
+            };
+            image::Rgba([r, g, b, p.alpha()])
         })
     }
 }
