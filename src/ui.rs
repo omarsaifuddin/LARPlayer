@@ -9,7 +9,7 @@ use crate::icons::{self, Glyph};
 use crate::input::{self, InputEvent, TextInput};
 use crate::palette::{self, Scene};
 use crate::provider::{
-    Album, AlbumId, AlbumList, Artist, ArtistId, CoverKey, Genre, GenreId, ItemRef, Playlist,
+    Album, AlbumId, AlbumList, Artist, ArtistId, CoverKey, Credit, Genre, GenreId, ItemRef, Playlist,
     PlaylistId, Provider, SourceId, Track, TrackId,
 };
 use crate::queue::{self, Queue, Repeat, Shuffle};
@@ -2603,9 +2603,19 @@ impl Main {
                         self.list_title.clone(),
                         self.status.clone(),
                     ));
-                    self.show_tracks = false;
-                    self.detail_seq += 1;
                 }
+                // Those three draw the artist's page themselves; anywhere else moves to Artists.
+                if !matches!(self.view, View::Home | View::Moods | View::Search)
+                    || self.view == View::Search && self.search_page.is_none()
+                {
+                    self.view = View::Artists;
+                    self.back = Some(View::Artists);
+                }
+                // Whatever was open belongs to the page being left.
+                self.detail = Detail::Empty;
+                self.saved_results = None;
+                self.show_tracks = false;
+                self.detail_seq += 1;
                 self.load_list(
                     name,
                     move |c| Ok((List::Albums(c.artist_albums(&id)?), None)),
@@ -3493,12 +3503,8 @@ impl Main {
             .min_w(px(0.))
             .text_xs()
             .text_color(dim())
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .truncate()
-                    .child(format!("{} — ", song.artist)),
-            )
+            .child(self.artist_links("bar-artist", &song.credits, &song.artist, cx))
+            .child(div().flex_none().child("\u{a0}—\u{a0}"))
             .child(
                 div()
                     .id("now-playing-album")
@@ -3607,7 +3613,7 @@ impl Main {
                     .line_clamp(2)
                     .child(song.title.clone()),
             )
-            .child(div().text_lg().font_weight(weight(FontWeight::NORMAL, true)).child(song.artist.clone()))
+            .child(self.artist_links("np-artist", &song.credits, &song.artist, cx).text_lg().font_weight(weight(FontWeight::NORMAL, true)))
             .child(
                 div()
                     .id("np-album")
@@ -4619,6 +4625,33 @@ impl Main {
         self.toggle_field(LibraryField::Song(song.id.clone()), song.starred.is_some() as u8, 1, cx);
     }
 
+    fn star_current(&mut self, cx: &mut Context<Self>) {
+        let Some(song) = self.queue.current() else { return };
+        self.toggle_field(LibraryField::Song(song.id.clone()), song.starred.is_some() as u8, 1, cx);
+    }
+
+    /// The artists by name, each opening their page; plain text when the source can't say who
+    /// they are.
+    fn artist_links(&self, place: &'static str, credits: &[Credit], plain: &str, cx: &mut Context<Self>) -> Div {
+        let row = div().flex().min_w(px(0.)).overflow_hidden().whitespace_nowrap();
+        if credits.is_empty() {
+            return row.child(div().truncate().child(plain.to_owned()));
+        }
+        row.children(credits.iter().enumerate().map(|(ix, credit)| {
+            let (id, name) = (credit.id.clone(), credit.name.clone());
+            let link = div()
+                .id((place, ix))
+                .cursor_pointer()
+                .hover(|s| s.text_color(self.accent))
+                .child(credit.name.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open(Open::Artist(id.clone(), name.clone()), cx);
+                }));
+            div().flex().flex_none().child(link).when(ix + 1 < credits.len(), |d| d.child(",\u{a0}"))
+        }))
+    }
+
     fn star_album(&mut self, cx: &mut Context<Self>) {
         let Detail::Album(album, _) = &self.detail else { return };
         self.toggle_field(LibraryField::Album(album.id.clone()), album.starred.is_some() as u8, 1, cx);
@@ -4658,6 +4691,9 @@ impl Main {
                 }
                 if result.is_ok() {
                     field.update_detail(&mut this.detail, value);
+                    if let LibraryField::Song(id) = &field {
+                        this.queue.set_starred(id, value != 0);
+                    }
                     if let Some((detail, ..)) = &mut this.saved_results {
                         field.update_detail(detail, value);
                     }
@@ -7773,7 +7809,9 @@ impl Main {
                             .child(
                                 div()
                                     .text_color(dim())
-                                    .child(format!("{}{year}", album.artist)),
+                                    .flex()
+                                    .child(self.artist_links("album-artist", &album.credits, &album.artist, cx))
+                                    .child(div().flex_none().child(year.clone())),
                             )
                             .child(
                                 self.play_buttons(cx)
@@ -7930,7 +7968,11 @@ impl Main {
             .when(self.pending_edits.keys().any(|key| key.matches(&self.detail)), |el| {
                 el.child(div().px_3().text_sm().child("Saving…"))
             })
-            .when_some(self.failed_edit.clone().filter(|(key, _)| key.matches(&self.detail)),
+            .when_some(self.failed_edit.clone().filter(|(key, _)| {
+                // The playing song's heart is in the player bar, whatever page is open.
+                key.matches(&self.detail)
+                    || matches!(key, LibraryField::Song(id) if self.queue.current().is_some_and(|s| s.id == *id))
+            }),
                 |el, (key, value)| el.child(div().flex().items_center().gap_2().px_3()
                     .child("Couldn't save this change.")
                     .child(button("retry-save", "Retry", cx.listener(move |this, _, _, cx| {
@@ -8349,6 +8391,20 @@ impl Main {
                                         }
                                     }),
                             )
+                            .when_some(song.as_ref(), |d, song| {
+                                let liked = song.starred.is_some();
+                                d.child(
+                                    div()
+                                        .id("like-current")
+                                        .flex_none()
+                                        .text_lg()
+                                        .cursor_pointer()
+                                        .text_color(if liked { self.accent } else { dim() })
+                                        .hover(|s| s.text_color(self.accent))
+                                        .child(if liked { "♥" } else { "♡" })
+                                        .on_click(cx.listener(|this, _, _, cx| this.star_current(cx))),
+                                )
+                            })
                             .child(div().flex_none().text_color(dim()).child(time)),
                     )
                     .child(self.transport(["prev", "play", "next"], playing, cx))

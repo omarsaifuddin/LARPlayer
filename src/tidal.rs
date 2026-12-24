@@ -18,7 +18,7 @@ use serde_json::Value;
 use self::manifest::Manifest;
 use crate::config::SourceConfig;
 use crate::provider::{
-    Album as NeutralAlbum, AlbumId, AlbumList, Artist as NeutralArtist, ArtistId, AudioStream,
+    Album as NeutralAlbum, AlbumId, AlbumList, Artist as NeutralArtist, ArtistId, Credit, AudioStream,
     CoverKey, Genre as NeutralGenre, ItemRef, LibraryShape, Provider, SearchResults, SourceId,
     SourceKind, Track as NeutralTrack, TrackId,
 };
@@ -1165,6 +1165,7 @@ fn album(value: &Value, source: &SourceId) -> Option<NeutralAlbum> {
         .and_then(|uuid| image(Some(uuid), 640))
         .map(|url| CoverKey::new(source.clone(), url));
     Some(NeutralAlbum {
+        credits: credits(value, source),
         id: AlbumId::new(source.clone(), id),
         name: title.to_owned(),
         artist,
@@ -1179,6 +1180,19 @@ fn album(value: &Value, source: &SourceId) -> Option<NeutralAlbum> {
         disc_titles: Vec::new(),
         genre: None,
     })
+}
+
+/// Who a song or album is by: Tidal's list of them, or the one it names.
+fn credits(value: &Value, source: &SourceId) -> Vec<Credit> {
+    let several = value.get("artists").and_then(Value::as_array).filter(|list| !list.is_empty());
+    let artists: Vec<&Value> = several.map_or_else(|| value.get("artist").into_iter().collect(), |list| list.iter().collect());
+    artists
+        .into_iter()
+        .filter_map(|artist| Some(Credit {
+            id: ArtistId::new(source.clone(), id_of(artist)?),
+            name: text(artist, "name")?.to_owned(),
+        }))
+        .collect()
 }
 
 fn artist(value: &Value, source: &SourceId) -> Option<NeutralArtist> {
@@ -1239,6 +1253,7 @@ fn track(value: &Value, source: &SourceId, album_context: Option<&Value>) -> Opt
         .and_then(|uuid| image(Some(uuid), 640))
         .map(|url| CoverKey::new(source.clone(), url));
     Some(NeutralTrack {
+        credits: credits(value, source),
         id: TrackId::new(source.clone(), id),
         title,
         artist,

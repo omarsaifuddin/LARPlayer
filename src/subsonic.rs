@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::SourceConfig;
 use crate::provider::{
-    Album as NeutralAlbum, AlbumId, AlbumList as ProviderAlbums, Artist as NeutralArtist, ArtistId,
+    Album as NeutralAlbum, AlbumId, AlbumList as ProviderAlbums, Artist as NeutralArtist, ArtistId, Credit,
     AudioStream, CoverKey, DiscTitle as NeutralDiscTitle, Genre as NeutralGenre, GenreId, ItemRef,
     LibraryShape, Playlist as NeutralPlaylist, PlaylistId, Provider, SearchResults, SourceId, SourceKind,
     Track as NeutralTrack, TrackId,
@@ -45,6 +45,7 @@ pub struct Album {
     pub id: String,
     pub name: String,
     pub artist: String,
+    pub artist_id: String,
     pub year: Option<i32>,
     pub song_count: u32,
     pub duration: u32,
@@ -132,6 +133,7 @@ pub struct Song {
     pub id: String,
     pub title: String,
     pub artist: String,
+    pub artist_id: String,
     pub album: String,
     pub track: Option<u32>,
     pub disc_number: Option<u32>,
@@ -797,8 +799,17 @@ fn save_album_snapshot(path: &std::path::Path, albums: &[Album]) -> Result<()> {
     std::fs::rename(&temporary, path).with_context(|| format!("replacing {}", path.display()))
 }
 
+/// The artist to link to, from a server that gives their ID.
+fn credit(source: &SourceId, id: &str, name: &str) -> Vec<Credit> {
+    (!id.is_empty())
+        .then(|| Credit { id: ArtistId::new(source.clone(), id), name: name.to_owned() })
+        .into_iter()
+        .collect()
+}
+
 fn neutral_album(album: Album, source: &SourceId) -> NeutralAlbum {
     NeutralAlbum {
+        credits: credit(source, &album.artist_id, &album.artist),
         id: AlbumId::new(source.clone(), album.id),
         name: album.name,
         artist: album.artist,
@@ -834,6 +845,7 @@ fn neutral_playlist(playlist: PlaylistInfo, source: &SourceId, editable: bool) -
 
 fn neutral_track(song: Song, source: &SourceId) -> NeutralTrack {
     NeutralTrack {
+        credits: credit(source, &song.artist_id, &song.artist),
         id: TrackId::new(source.clone(), song.id),
         title: song.title,
         artist: song.artist,

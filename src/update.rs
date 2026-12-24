@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use minisign_verify::{PublicKey, Signature};
 use serde_json::Value;
 
@@ -158,7 +158,7 @@ fn run_after_exit(script: &str) -> Result<()> {
 
 #[cfg(not(windows))]
 fn run_after_exit(_: &str) -> Result<()> {
-    bail!("updates are installed by hand here")
+    anyhow::bail!("updates are installed by hand here")
 }
 
 #[cfg(test)]

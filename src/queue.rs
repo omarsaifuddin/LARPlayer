@@ -2,7 +2,7 @@
 //! the user queue wins, then the playlist in linear or shuffled order,
 //! and a track played from the queue doesn't move the playlist position.
 
-use crate::provider::{Album, AlbumId, Playlist, Track};
+use crate::provider::{Album, AlbumId, Playlist, Track, TrackId};
 use std::collections::VecDeque;
 
 /// A play counts once half the track, or 4 minutes, has been heard.
@@ -124,6 +124,15 @@ pub struct RadioState {
 impl Queue {
     pub fn current(&self) -> Option<&Track> {
         self.now.as_ref()
+    }
+
+    /// Keeps the queue's copies of a song in step with its heart.
+    pub fn set_starred(&mut self, id: &TrackId, on: bool) {
+        for track in self.tracks.iter_mut().chain(&mut self.up_next).chain(&mut self.now) {
+            if track.id == *id {
+                track.starred = on.then(String::new);
+            }
+        }
     }
 
     pub fn shuffle(&self) -> Shuffle {

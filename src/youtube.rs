@@ -12,7 +12,7 @@ use ytmusic::{Album as YtAlbum, Track as YtTrack, YtMusic};
 
 use crate::config::SourceConfig;
 use crate::provider::{
-    Album, AlbumId, AlbumList, Artist, ArtistId, AudioStream, CoverKey, Genre, GenreId, HomeFeed,
+    Album, AlbumId, AlbumList, Artist, ArtistId, Credit, AudioStream, CoverKey, Genre, GenreId, HomeFeed,
     ItemRef, LibraryShape, Playlist, PlaylistId, Provider, RadioSeed, SearchResults, Shelf,
     SourceId, SourceKind, Track, TrackId,
 };
@@ -611,8 +611,20 @@ pub(crate) fn map_playlist(source: &SourceId, playlist: ytmusic::Playlist) -> Pl
     }
 }
 
+/// One without an artist page is opened by name, as the library's artists are.
+fn credits(source: &SourceId, artists: &[ytmusic::ArtistRef]) -> Vec<Credit> {
+    artists
+        .iter()
+        .map(|artist| {
+            let channel = artist.id.clone().filter(|_| !artist.channel);
+            Credit { id: ArtistId::new(source.clone(), channel.unwrap_or_else(|| artist.name.clone())), name: artist.name.clone() }
+        })
+        .collect()
+}
+
 pub(crate) fn map_album(source: &SourceId, album: YtAlbum) -> Album {
     Album {
+        credits: credits(source, &album.artists),
         id: AlbumId::new(source.clone(), album.browse_id),
         name: album.title,
         artist: album
@@ -642,6 +654,7 @@ pub(crate) fn map_track(source: &SourceId, track: YtTrack) -> Track {
         .and_then(|album| album.id.clone())
         .unwrap_or_default();
     Track {
+        credits: credits(source, &track.artists),
         id: TrackId::new(source.clone(), video_id.clone()),
         title: track.title,
         artist: track

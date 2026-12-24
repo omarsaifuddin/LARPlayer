@@ -7,7 +7,7 @@
 
 use crate::config::{SourceConfig, replace};
 use crate::provider::{
-    Album, AlbumId, AlbumList, Artist, ArtistId, AudioStream, CoverKey, Genre, GenreId, ItemRef,
+    Album, AlbumId, AlbumList, Artist, ArtistId, Credit, AudioStream, CoverKey, Genre, GenreId, ItemRef,
     LibraryShape, Provider, SearchResults, SourceId, SourceKind, Track, TrackId,
 };
 use anyhow::{Context, Result, bail};
@@ -155,10 +155,15 @@ impl LocalProvider {
         })
     }
 
+    fn credit(&self, name: String) -> Credit {
+        Credit { id: ArtistId::new(self.id.clone(), hash(&name.to_lowercase())), name }
+    }
+
     fn album_of(&self, id: &str, files: &[&FileEntry], index: &Index) -> Album {
         let first = files[0];
         let id = id.to_owned();
         Album {
+            credits: vec![self.credit(album_artist(first))],
             id: AlbumId::new(self.id.clone(), id.clone()),
             name: album_name(first),
             artist: album_artist(first),
@@ -177,9 +182,10 @@ impl LocalProvider {
         let key = album_key(file);
         let album_id = album_id(&key);
         Track {
+            credits: vec![self.credit(track_artist(file))],
             id: TrackId::new(self.id.clone(), file.path.clone()),
             title: file.title.clone().unwrap_or_else(|| file_stem(&file.path)),
-            artist: file.artist.as_deref().map(str::to_owned).unwrap_or_else(|| album_artist(file)),
+            artist: track_artist(file),
             album: album_name(file),
             track: file.track,
             disc_number: file.disc,
@@ -283,7 +289,9 @@ impl Provider for LocalProvider {
     }
 
     fn artist_albums(&self, id: &ArtistId) -> Result<Vec<Album>> {
-        Ok(self.albums_where(|files| hash(&album_artist(files[0]).to_lowercase()) == id.id))
+        // Their own albums, and those they only have songs on.
+        let by = |name: String| hash(&name.to_lowercase()) == id.id;
+        Ok(self.albums_where(|files| by(album_artist(files[0])) || files.iter().any(|file| by(track_artist(file)))))
     }
 
     fn genres(&self) -> Result<Vec<Genre>> {
@@ -862,6 +870,10 @@ fn album_id(key: &str) -> String {
 
 fn album_artist(file: &FileEntry) -> String {
     file.album_artist.as_deref().or(file.artist.as_deref()).unwrap_or("Unknown artist").to_owned()
+}
+
+fn track_artist(file: &FileEntry) -> String {
+    file.artist.as_deref().map(str::to_owned).unwrap_or_else(|| album_artist(file))
 }
 
 /// The album tag, else the folder the file is in.

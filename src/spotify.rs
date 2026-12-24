@@ -7,10 +7,10 @@
 //! file key as it arrives and handed to the normal rodio decoder, so the queue, gapless
 //! hand-off and equalizer apply to Spotify as to every other provider.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aes::Aes128;
@@ -20,7 +20,7 @@ use ctr::Ctr128BE;
 use spotifyapis::Session as ApiSession;
 use spotifyapis::access_point::{AudioKeyError, AudioKeys};
 use spotifyapis::auth::{GrantStore, OAuth};
-use spotifyapis::proto::collection::{CollectionItem, PageRequest};
+use spotifyapis::proto::collection::{CollectionItem, PageRequest, WriteRequest};
 use spotifyapis::proto::extended_metadata::{
     Album as AlbumMessage, Artist as ArtistMessage, ExtensionKind, Image, MetadataMessage,
     Track as TrackMessage,
@@ -29,14 +29,13 @@ use spotifyapis::proto::searchview::SearchKind;
 
 use crate::config::{self, SourceConfig};
 use crate::provider::{
-    Album as NeutralAlbum, AlbumId, AlbumList, Artist as NeutralArtist, ArtistId, AudioStream,
-    CoverKey, Genre as NeutralGenre, ItemRef, LibraryShape, Provider, SearchResults, SourceId,
+    Album as NeutralAlbum, AlbumId, AlbumList, Artist as NeutralArtist, ArtistId, Credit, AudioStream,
+    CoverKey, Genre as NeutralGenre, ItemRef, LibraryShape, Provider, SearchResults, ShelfItem, SourceId,
     SourceKind, Track as NeutralTrack, TrackId,
 };
 
 /// The server recorded in the stored source. It only names the service.
 pub const SERVER: &str = "https://api.spotify.com";
-const API: &str = "https://api.spotify.com/v1";
 /// Spotify's own desktop client, which the PKCE redirect is registered to.
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const REDIRECT_URI: &str = "http://127.0.0.1:8989/login";
@@ -217,6 +216,8 @@ pub struct SpotifyProvider {
     keys: AudioKeys,
     runtime: Arc<tokio::runtime::Runtime>,
     agent: ureq::Agent,
+    /// What the account has saved, by URI, once it's been read: hearts show it.
+    saved: Mutex<Option<HashSet<String>>>,
 }
 
 impl SpotifyProvider {
@@ -234,41 +235,12 @@ impl SpotifyProvider {
             keys,
             runtime,
             agent: ureq_agent()?,
+            saved: Mutex::new(None),
         })
     }
 
     fn token(&self) -> Result<String> {
         self.runtime.block_on(self.session.access_token())
-    }
-
-    fn put_ids(&self, path: &str, ids: &[&str]) -> Result<()> {
-        let token = self.token()?;
-        let response = self
-            .agent
-            .put(format!("{API}{path}"))
-            .header("Authorization", format!("Bearer {token}"))
-            .send_json(serde_json::json!({ "ids": ids }))?;
-        if !response.status().is_success() {
-            bail!("Spotify answered {} for {path}", response.status());
-        }
-        Ok(())
-    }
-
-    fn delete_id(&self, path: &str, id: &str) -> Result<()> {
-        let token = self.token()?;
-        let response = self
-            .agent
-            .delete(format!("{API}{path}"))
-            .header("Authorization", format!("Bearer {token}"))
-            .query("ids", id)
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .call()?;
-        if !response.status().is_success() {
-            bail!("Spotify answered {} for {path}", response.status());
-        }
-        Ok(())
     }
 
     /// Reads a whole collection set in Spotify's own order.
@@ -343,8 +315,68 @@ impl SpotifyProvider {
             .context("Spotify has no playable file for this track")
     }
 
+    fn remember_saved(&self, items: &[CollectionItem]) -> HashSet<String> {
+        let saved: HashSet<String> = items.iter().map(|item| item.uri.clone()).collect();
+        *self.saved.lock().unwrap_or_else(PoisonError::into_inner) = Some(saved.clone());
+        saved
+    }
+
+    /// Every saved URI. A failed read leaves the hearts empty, and is tried again next time.
+    fn saved(&self) -> HashSet<String> {
+        let known = self.saved.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        known.unwrap_or_else(|| match self.collection_items(COLLECTION_SET, "spotify:") {
+            Ok(items) => self.remember_saved(&items),
+            Err(error) => {
+                eprintln!("spotify: {error:#}");
+                HashSet::new()
+            }
+        })
+    }
+
+    fn mark_tracks(&self, tracks: &mut [NeutralTrack]) {
+        let saved = self.saved();
+        for track in tracks {
+            track.starred = saved.contains(&format!("{TRACK_PREFIX}{}", track.id.id)).then(String::new);
+        }
+    }
+
+    fn mark_albums(&self, albums: &mut [NeutralAlbum]) {
+        let saved = self.saved();
+        for album in albums {
+            album.starred = saved.contains(&format!("{ALBUM_PREFIX}{}", album.id.id)).then(String::new);
+        }
+    }
+
+    /// Adds to or removes from the library, as Spotify's own apps do (Sonora's `set_saved`).
+    fn set_saved(&self, uri: String, on: bool) -> Result<()> {
+        let now = std::time::UNIX_EPOCH.elapsed()?;
+        let request = WriteRequest {
+            username: self.session.username().to_owned(),
+            set: COLLECTION_SET.to_owned(),
+            items: vec![CollectionItem {
+                uri: uri.clone(),
+                added_at: on.then(|| i32::try_from(now.as_secs())).transpose()?,
+                is_removed: !on,
+            }],
+            update_id: format!("larplayer-{}-{}", now.as_nanos(), std::process::id()),
+        };
+        self.runtime
+            .block_on(self.session.update_collection(&request, ""))
+            .context("Spotify didn't save it")?;
+        if let Some(saved) = self.saved.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            if on {
+                saved.insert(uri);
+            } else {
+                saved.remove(&uri);
+            }
+        }
+        Ok(())
+    }
+
     fn saved_tracks(&self) -> Result<Vec<NeutralTrack>> {
         let items = self.collection_items(COLLECTION_SET, "spotify:")?;
+        // Liked songs is the freshest read there is, so hearts follow it from here.
+        self.remember_saved(&items);
         let uris: Vec<String> = items
             .iter()
             .filter(|item| item.uri.starts_with(TRACK_PREFIX))
@@ -476,6 +508,8 @@ impl Provider for SpotifyProvider {
             }
         }
         album.duration = tracks.iter().map(|track| track.duration).sum();
+        self.mark_tracks(&mut tracks);
+        self.mark_albums(std::slice::from_mut(&mut album));
         Ok((album, tracks))
     }
 
@@ -508,13 +542,15 @@ impl Provider for SpotifyProvider {
             }
         }
         let mut messages = self.metadata_map::<AlbumMessage>(&uris, ExtensionKind::AlbumV4)?;
-        Ok(uris
+        let mut albums: Vec<NeutralAlbum> = uris
             .iter()
             .filter_map(|uri| {
                 let message = messages.remove(uri)?;
                 album_from_message(uri, &message, &self.id, None)
             })
-            .collect())
+            .collect();
+        self.mark_albums(&mut albums);
+        Ok(albums)
     }
 
     fn genres(&self) -> Result<Vec<NeutralGenre>> {
@@ -526,7 +562,20 @@ impl Provider for SpotifyProvider {
     }
 
     fn home(&self, sink: &mut dyn FnMut(crate::provider::HomeFeed)) -> Result<()> {
-        self.runtime.block_on(crate::spotify_home::home(&self.session, &self.id, sink))
+        let saved = self.saved();
+        let mark = |track: &mut NeutralTrack| {
+            track.starred = saved.contains(&format!("{TRACK_PREFIX}{}", track.id.id)).then(String::new);
+        };
+        self.runtime.block_on(crate::spotify_home::home(&self.session, &self.id, &mut |mut feed: crate::provider::HomeFeed| {
+            let shelves = feed.shelves.iter_mut().flat_map(|shelf| &mut shelf.items);
+            for item in feed.listen_again.iter_mut().chain(shelves) {
+                if let ShelfItem::Track(track) = item {
+                    mark(track);
+                }
+            }
+            feed.quick_picks.iter_mut().for_each(&mark);
+            sink(feed);
+        }))
     }
 
     fn moods(&self) -> Result<Vec<NeutralGenre>> {
@@ -553,7 +602,11 @@ impl Provider for SpotifyProvider {
         &self,
         id: &crate::provider::PlaylistId,
     ) -> Result<(crate::provider::Playlist, Vec<NeutralTrack>)> {
-        self.runtime.block_on(crate::spotify_home::playlist(&self.session, &self.id, id.as_str()))
+        let (playlist, mut tracks) = self
+            .runtime
+            .block_on(crate::spotify_home::playlist(&self.session, &self.id, id.as_str()))?;
+        self.mark_tracks(&mut tracks);
+        Ok((playlist, tracks))
     }
 
     fn has_radio(&self) -> bool {
@@ -566,9 +619,10 @@ impl Provider for SpotifyProvider {
         _from: Option<&str>,
     ) -> Result<(Vec<NeutralTrack>, Option<String>)> {
         let device = device_id();
-        let tracks = self
+        let mut tracks = self
             .runtime
             .block_on(crate::spotify_home::radio(&self.session, &self.id, &device, seed))?;
+        self.mark_tracks(&mut tracks);
         Ok((tracks, None))
     }
 
@@ -620,7 +674,7 @@ impl Provider for SpotifyProvider {
             .collect();
         let mut album_messages =
             self.metadata_map::<AlbumMessage>(&album_uris, ExtensionKind::AlbumV4)?;
-        let albums = album_uris
+        let mut albums: Vec<NeutralAlbum> = album_uris
             .iter()
             .filter_map(|uri| {
                 let message = album_messages.remove(uri)?;
@@ -629,13 +683,15 @@ impl Provider for SpotifyProvider {
             .collect();
         let mut track_messages =
             self.metadata_map::<TrackMessage>(&track_uris, ExtensionKind::TrackV4)?;
-        let tracks = track_uris
+        let mut tracks: Vec<NeutralTrack> = track_uris
             .iter()
             .filter_map(|uri| {
                 let message = track_messages.remove(uri)?;
                 track_from_message(uri, &message, &self.id, None)
             })
             .collect();
+        self.mark_albums(&mut albums);
+        self.mark_tracks(&mut tracks);
         Ok(SearchResults { artists, albums, tracks })
     }
 
@@ -653,14 +709,11 @@ impl Provider for SpotifyProvider {
     }
 
     fn set_starred(&self, item: ItemRef<'_>, on: bool) -> Result<()> {
-        let (path, id) = match item {
-            ItemRef::Track(id) => ("/me/tracks", id.as_str()),
-            ItemRef::Album(id) => ("/me/albums", id.as_str()),
+        let uri = match item {
+            ItemRef::Track(id) => format!("{TRACK_PREFIX}{}", id.id),
+            ItemRef::Album(id) => format!("{ALBUM_PREFIX}{}", id.id),
         };
-        match on {
-            true => self.put_ids(path, &[id]),
-            false => self.delete_id(path, id),
-        }
+        self.set_saved(uri, on)
     }
 
     fn scrobble(&self, _track: &TrackId, _submission: bool) -> Result<()> {
@@ -805,6 +858,16 @@ fn album_image(album: &AlbumMessage) -> Option<String> {
     best_image(&album.cover).or_else(|| best_image(&album.cover_group.as_ref()?.image))
 }
 
+fn credits(artists: &[spotifyapis::proto::extended_metadata::Artist], source: &SourceId) -> Vec<Credit> {
+    artists
+        .iter()
+        .filter_map(|artist| Some(Credit {
+            id: ArtistId::new(source.clone(), spotifyapis::id::base62(artist.gid.as_deref()?)?),
+            name: artist.name.clone()?,
+        }))
+        .collect()
+}
+
 fn join_names<'a>(mut names: impl Iterator<Item = &'a str>) -> String {
     let mut joined = names.next().unwrap_or_default().to_owned();
     for name in names {
@@ -841,6 +904,7 @@ pub(crate) fn track_from_message(
         .and_then(album_image)
         .map(|url| CoverKey::new(source.clone(), url));
     Some(NeutralTrack {
+        credits: credits(&track.artist, source),
         id: TrackId::new(source.clone(), id),
         title: track
             .name
@@ -877,6 +941,7 @@ pub(crate) fn album_from_message(
     let id = uri.strip_prefix(ALBUM_PREFIX)?;
     let cover = album_image(album).map(|url| CoverKey::new(source.clone(), url));
     Some(NeutralAlbum {
+        credits: credits(&album.artist, source),
         id: AlbumId::new(source.clone(), id),
         name: album
             .name
@@ -1036,6 +1101,13 @@ mod tests {
         assert_eq!(track.album, "Album");
         assert_eq!(track.duration, 180);
         assert_eq!(track.artist, "Artist");
+        // No ID, no link; with one, the name opens that artist.
+        assert!(track.credits.is_empty());
+        let mut message = message;
+        message.artist[0].gid = Some(vec![0; 16].into());
+        let linked = track_from_message("spotify:track:abc", &message, &track.id.source().clone(), None).unwrap();
+        assert_eq!(linked.credits[0].name, "Artist");
+        assert_eq!(linked.credits[0].id.id.len(), 22);
         assert_eq!(track.track, Some(2));
     }
 

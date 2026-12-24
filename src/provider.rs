@@ -193,8 +193,17 @@ pub struct DiscTitle {
     pub title: String,
 }
 
+/// An artist a song or album is by, to open their page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Credit {
+    pub id: ArtistId,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Album {
+    /// `artist` one by one, when the source says who they are.
+    pub credits: Vec<Credit>,
     pub id: AlbumId,
     pub name: String,
     pub artist: String,
@@ -210,6 +219,7 @@ pub struct Album {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
+    pub credits: Vec<Credit>,
     pub id: TrackId,
     pub title: String,
     pub artist: String,
