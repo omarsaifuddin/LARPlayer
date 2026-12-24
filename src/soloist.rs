@@ -818,6 +818,9 @@ async fn drive(shared: &Shared, program: &Path, data: &Path, sign_in: SignIn) ->
     let mut child = launch(program, data, volume)?;
     #[cfg(windows)]
     let _leash = leash(&child).inspect_err(|error| eprintln!("spotify's player: {error:#}"));
+    // Held here: waiting for the program would close it, which ends the program.
+    #[cfg(unix)]
+    let _leash = child.stdin.take();
     let log = listen(child.stdout.take().context(GONE)?);
     let opened = tokio::select! {
         opened = tokio::time::timeout(START, open(data)) => opened,
@@ -1838,7 +1841,10 @@ mod tests {
         let (mut child, end) = {
             let mut quits = leashed(Path::new("sh"));
             quits.args(["-c", "exit 3"]);
-            let quits = tokio::time::timeout(Duration::from_secs(5), Command::from(quits).status());
+            let mut quits = Command::from(quits).spawn().unwrap();
+            // Held while it's waited for, as `drive` holds it.
+            let _end = quits.stdin.take();
+            let quits = tokio::time::timeout(Duration::from_secs(5), quits.wait());
             assert_eq!(quits.await.unwrap().unwrap().code(), Some(3), "it can end by itself");
             let mut waits = leashed(Path::new("sleep"));
             waits.arg("60");
