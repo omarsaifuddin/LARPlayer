@@ -1,0 +1,80 @@
+LARPlayer is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This file names the projects whose work is in LARPlayer's own source. Installed
+copies also come with THIRD-PARTY-LICENSES.txt, the licence of every library
+the program is built with.
+
+Portions of this project are adapted from Sonora
+(https://github.com/sonorahq/sonora), Copyright its contributors, licensed
+under the GNU General Public License, version 3 or later. The `spotifyapis`
+crate is copied from Sonora and adapted for LARPlayer; the YouTube Music
+provider uses Sonora's `ytmusic-rs` client and `webview` crate. The home pages,
+moods and radio of YouTube Music and Spotify (`src/youtube_home.rs`, `src/spotify_home.rs`)
+are ported from Sonora's providers, Tidal's manifest reader (`src/tidal/manifest.rs`) is
+Sonora's own, and the Home page follows Sonora's layout.
+
+`vendor/ytmusic` is that client (https://github.com/sonorahq/ytmusic-rs, commit
+f625709) with a newer QuickJS; its Cargo.toml says what changed. It carries
+scripts from yt-dlp's ejs (https://github.com/yt-dlp/ejs, The Unlicense),
+meriyah (ISC License) and astring (MIT License), whose licences are beside them
+in `vendor/ytmusic/assets/js`.
+
+The glass of the Aero theme is LiquidGlass
+(https://github.com/ybouane/liquidglass, version 1.0.3, commit 59af227) by
+ybouane, licensed under the MIT License. Its shaders are copied unchanged in
+`src/liquid_glass/shaders.rs`, and `src/liquid_glass` runs them as its renderer
+does.
+
+The ribbon (`src/xrb.rs`, `src/xrb`, `src/mac_xrb.rs`) is ported from
+PlayStation-3-XMB (https://github.com/linkev/PlayStation-3-XMB, `ps3xmbwave`),
+Copyright (c) 2025 Mart, licensed under the MIT License. It is inspired by the
+PS3's XMB. "PlayStation", "PS3" and "XMB" are trademarks of Sony Interactive
+Entertainment Inc., which has no part in LARPlayer and does not endorse it.
+
+The macOS liquid glass materials are adapted from gpui-liquid-glass
+(https://github.com/1234igor/gpui-liquid-glass), Copyright (c) 2026 1234igor,
+licensed under the MIT License.
+
+`vendor/gpui` is GPUI (https://github.com/zed-industries/gpui, commit 569d7cb),
+Copyright Zed Industries, Inc., licensed under the Apache License, Version 2.0
+(`vendor/gpui/LICENSE-APACHE`). LARPlayer's copy lets an app draw its own GPU
+textures as part of the window, among smaller changes; each file it changes says
+so at its top.
+`src/input.rs` is adapted from one of GPUI's examples under the same licence.
+
+The default font is Libre Franklin
+(https://github.com/googlefonts/Libre-Franklin), Copyright 2020 The Libre Franklin
+Project Authors, licensed under the SIL Open Font License, Version 1.1
+(assets/fonts/OFL.txt; installed as LibreFranklin-OFL.txt beside LARPlayer.exe).
+
+Earlier LARPlayer icons used the G clef from
+Bravura (https://github.com/steinbergmedia/bravura), Copyright (c) Steinberg
+Media Technologies GmbH, licensed under the SIL Open Font License, Version 1.1.
+
+------------------------------------------------------------------------------
+The MIT License, for the parts above that name it:
+
+  Copyright (c) ybouane (LiquidGlass)
+  Copyright (c) 2025 Mart (PlayStation-3-XMB)
+  Copyright (c) 2026 1234igor (gpui-liquid-glass)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

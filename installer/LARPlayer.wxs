@@ -1,0 +1,48 @@
+<!--
+  LARPlayer's Windows installer (WiX 5). Built by scripts/build-msi.ps1, which passes the
+  version, the exe, the licence as RTF and the libraries' licences: welcome, licence (GPL-3.0), install folder, then
+  per-machine into Program Files, a Start menu shortcut, the icon in Apps & features.
+  The settings folder (%APPDATA%\LARPlayer) stays on uninstall.
+  UpgradeCode never changes: every version replaces the one installed before it.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="LARPlayer" Manufacturer="LARPlayer" Version="$(Version)"
+           UpgradeCode="7C2F8D5C-C1AA-454B-88C6-FD37A4478BE8" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of LARPlayer is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="LARPlayer.ico" SourceFile="assets\larplayer.ico" />
+    <Property Id="ARPPRODUCTICON" Value="LARPlayer.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="LARPlayer">
+        <Component>
+          <File Source="$(Exe)" KeyPath="yes">
+            <Shortcut Name="LARPlayer" Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER"
+                      Icon="LARPlayer.ico" Advertise="yes" />
+          </File>
+        </Component>
+        <!-- The built-in default font's licence (SIL OFL 1.1), which travels with each copy. -->
+        <Component>
+          <File Source="assets\fonts\OFL.txt" Name="LibreFranklin-OFL.txt" KeyPath="yes" />
+        </Component>
+        <!-- LARPlayer's own, and those of everything it's built from. -->
+        <Component>
+          <File Source="COPYING" Name="COPYING.txt" KeyPath="yes" />
+        </Component>
+        <Component>
+          <File Source="NOTICE" Name="NOTICE.txt" KeyPath="yes" />
+        </Component>
+        <Component>
+          <File Source="$(ThirdParty)" Name="THIRD-PARTY-LICENSES.txt" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
+    <WixVariable Id="WixUIBannerBmp" Value="installer\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="installer\dialog.bmp" />
+  </Package>
+</Wix>

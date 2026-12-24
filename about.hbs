@@ -1,0 +1,13 @@
+The libraries LARPlayer is built with, and their licences. LARPlayer's own licence is in
+COPYING, and the projects its source is adapted from are in NOTICE.
+{{#each licenses}}
+
+==============================================================================
+{{{name}}}
+
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}}  {{{crate.repository}}}{{/if}}
+{{/each}}
+------------------------------------------------------------------------------
+{{{text}}}
+{{/each}}

@@ -1,0 +1,13 @@
+/target
+
+# Working notes, kept out of the repository.
+/docs/
+
+# Local development secret store (see README).
+dev-secrets.json
+
+# Finder metadata.
+.DS_Store
+
+# Other players, cloned to study (not part of LARPlayer)
+/reference/

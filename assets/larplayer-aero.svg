@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- LARPlayer under Aero: a glossy buddy with little headphones on, golden wisps round him. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>LARPlayer, Aero</title>
+  <defs>
+    <radialGradient id="skin" cx="246" cy="150" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b4f27a"/>
+      <stop offset="0.6" stop-color="#52bb27"/>
+      <stop offset="1" stop-color="#1f7a14"/>
+    </radialGradient>
+    <radialGradient id="rim" cx="256" cy="282" r="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d9ffb0" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#d9ffb0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="body-skin" cx="256" cy="330" r="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9be65a"/>
+      <stop offset="0.55" stop-color="#4fb526"/>
+      <stop offset="1" stop-color="#1f7a14"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#9ab8cf"/>
+    </linearGradient>
+    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fe0ff"/>
+      <stop offset="0.5" stop-color="#1f9be6"/>
+      <stop offset="1" stop-color="#0a4f9e"/>
+    </linearGradient>
+    <radialGradient id="shadow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#0b3a12" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#0b3a12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wisp" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff9d00" stop-opacity="0"/>
+      <stop offset="0.25" stop-color="#ffc21a"/>
+      <stop offset="0.55" stop-color="#fff3a6"/>
+      <stop offset="0.8" stop-color="#ffb300"/>
+      <stop offset="1" stop-color="#ff8a00" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0.1" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="0.85" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow" x="-10%" y="-50%" width="120%" height="200%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <!-- The ribbon: thick through the middle, tapering to nothing at both ends -->
+    <path id="ribbon" d="M8 338 C110 450 250 472 350 400 C410 356 460 304 506 276 C462 316 414 372 352 418 C250 492 104 464 8 338 Z"/>
+  </defs>
+  <g transform="translate(0 -20)">
+  <ellipse cx="256" cy="478" rx="170" ry="22" fill="url(#shadow)"/>
+  <!-- A thin wisp passing behind him -->
+  <path d="M14 306 C120 380 240 350 330 320 C400 296 456 256 504 216" fill="none" stroke="url(#wisp)" stroke-width="4" stroke-linecap="round"/>
+  <!-- Shoulders -->
+  <path d="M104 446 C104 348 172 292 256 292 C340 292 408 348 408 446 C408 466 392 478 370 478 L142 478 C120 478 104 466 104 446 Z"
+        fill="url(#body-skin)" stroke="#16610f" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M140 400 C146 344 194 310 256 310 C318 310 366 344 372 400 C330 378 182 378 140 400 Z" fill="url(#gloss)" opacity="0.8"/>
+  <!-- Head -->
+  <circle cx="256" cy="186" r="96" fill="url(#skin)" stroke="#16610f" stroke-width="8"/>
+  <ellipse cx="256" cy="252" rx="62" ry="22" fill="url(#rim)"/>
+  <path d="M184 150 C192 112 222 96 256 96 C290 96 320 112 328 150 C306 136 206 136 184 150 Z" fill="url(#gloss)"/>
+  <!-- Headband: over the top of the head, into the cups -->
+  <path d="M148 204 A108 112 0 0 1 364 204" fill="none" stroke="#34536c" stroke-width="26" stroke-linecap="round"/>
+  <path d="M148 204 A108 112 0 0 1 364 204" fill="none" stroke="url(#band)" stroke-width="15" stroke-linecap="round"/>
+  <!-- Ear cups -->
+  <g stroke="#0a3566" stroke-width="7">
+    <rect x="120" y="164" width="56" height="88" rx="26" fill="url(#cup)"/>
+    <rect x="336" y="164" width="56" height="88" rx="26" fill="url(#cup)"/>
+  </g>
+  <rect x="130" y="172" width="34" height="30" rx="15" fill="url(#gloss)"/>
+  <rect x="348" y="172" width="34" height="30" rx="15" fill="url(#gloss)"/>
+  <!-- The golden ribbon sweeping round in front of him -->
+  <use href="#ribbon" fill="url(#wisp)" opacity="0.7" filter="url(#glow)"/>
+  <use href="#ribbon" fill="url(#wisp)"/>
+  <path d="M60 392 C150 458 260 464 350 409 C400 378 440 342 470 320" fill="none" stroke="url(#core)" stroke-width="3" stroke-linecap="round"/>
+  <path d="M22 382 C130 458 270 458 362 412 C420 382 466 346 500 332" fill="none" stroke="url(#wisp)" stroke-width="2.5" opacity="0.8"/>
+  </g>
+</svg>

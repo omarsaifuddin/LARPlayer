@@ -1,0 +1,756 @@
+//! YouTube Music, adapted from Sonora's provider over its asynchronous InnerTube client.
+//!
+//! The application provider contract is blocking, so network calls run on a small Tokio
+//! runtime owned by this provider. Audio remains a streamed response and is bridged to the
+//! player's blocking reader on the decoder thread.
+
+use std::io::{self, Cursor, Read};
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, bail};
+use ytmusic::{Album as YtAlbum, Track as YtTrack, YtMusic};
+
+use crate::config::SourceConfig;
+use crate::provider::{
+    Album, AlbumId, AlbumList, Artist, ArtistId, AudioStream, CoverKey, Genre, GenreId, HomeFeed,
+    ItemRef, LibraryShape, Playlist, PlaylistId, Provider, RadioSeed, SearchResults, Shelf,
+    SourceId, SourceKind, Track, TrackId,
+};
+
+pub const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
+pub const SERVER: &str = "https://music.youtube.com";
+const PROOF_COOKIES: &[&str] = &["SAPISID", "__Secure-3PAPISID"];
+
+/// Strip browser attributes and require a real signed-in Google session.
+pub fn validate_cookies(input: &str) -> Result<String> {
+    let pairs: Vec<&str> = input
+        .split(';')
+        .map(str::trim)
+        .filter(|pair| pair.contains('=') && !pair.contains(char::is_whitespace))
+        .collect();
+    if !pairs
+        .iter()
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(name, _)| PROOF_COOKIES.contains(&name))
+    {
+        bail!("Google sign-in did not provide SAPISID cookies");
+    }
+    Ok(pairs.join("; "))
+}
+
+pub struct YouTubeProvider {
+    id: SourceId,
+    name: String,
+    pub(crate) api: Arc<YtMusic>,
+    runtime: tokio::runtime::Runtime,
+    http: ureq::Agent,
+}
+
+impl YouTubeProvider {
+    pub fn new(config: &SourceConfig, cookies: &str) -> Result<Self> {
+        let cookies = validate_cookies(cookies).context("reading YouTube Music cookies")?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .context("starting YouTube Music network runtime")?;
+        Ok(Self {
+            id: config.id.clone(),
+            name: config.name(),
+            api: Arc::new(YtMusic::with_cookies(cookies)),
+            runtime,
+            http: ureq::Agent::new_with_defaults(),
+        })
+    }
+
+    fn block<T>(&self, future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        self.runtime.block_on(future)
+    }
+
+    fn yt_track(&self, track: YtTrack) -> Track {
+        map_track(&self.id, track)
+    }
+
+    fn yt_album(&self, album: YtAlbum) -> Album {
+        map_album(&self.id, album)
+    }
+
+    pub(crate) fn profile(&self) -> Result<ytmusic::Profile> {
+        self.block(self.api.profile())
+    }
+
+    fn playlist_model(&self, playlist: ytmusic::Playlist) -> Playlist {
+        map_playlist(&self.id, playlist)
+    }
+}
+
+impl Provider for YouTubeProvider {
+    fn id(&self) -> &SourceId {
+        &self.id
+    }
+    fn kind(&self) -> SourceKind {
+        SourceKind::YouTube
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn shape(&self) -> LibraryShape {
+        LibraryShape::Saved
+    }
+
+    fn ping(&self) -> Result<()> {
+        let profile = self
+            .block(self.api.profile())
+            .context("checking YouTube Music sign-in")?;
+        if !profile.name.trim().is_empty() {
+            Ok(())
+        } else {
+            bail!("Google returned an empty YouTube Music profile")
+        }
+    }
+
+    fn albums(&self, which: AlbumList) -> Result<Vec<Album>> {
+        let mut albums: Vec<_> = self
+            .block(self.api.library_albums())?
+            .into_iter()
+            .map(|album| self.yt_album(album))
+            .collect();
+        if which == AlbumList::Random {
+            fastrand::shuffle(&mut albums);
+        }
+        Ok(albums)
+    }
+
+    fn album(&self, id: &AlbumId) -> Result<(Album, Vec<Track>)> {
+        let detail = self.block(self.api.album(&id.id))?;
+        Ok((
+            self.yt_album(detail.album),
+            detail
+                .tracks
+                .into_iter()
+                .map(|track| self.yt_track(track))
+                .collect(),
+        ))
+    }
+
+    fn artists(&self) -> Result<Vec<Artist>> {
+        // YouTube Music's library client does not expose subscriptions as a list yet.
+        // Artists represented by the saved albums still provide useful artist browsing.
+        let albums = self.albums(AlbumList::All)?;
+        let mut artists = std::collections::BTreeMap::new();
+        for album in albums {
+            let key = album.artist.to_lowercase();
+            artists
+                .entry(key)
+                .or_insert_with(|| Artist {
+                    id: ArtistId::new(self.id.clone(), album.artist.clone()),
+                    name: album.artist.clone(),
+                    album_count: 0,
+                    cover: album.cover.clone(),
+                })
+                .album_count += 1;
+        }
+        Ok(artists.into_values().collect())
+    }
+
+    fn artist_albums(&self, id: &ArtistId) -> Result<Vec<Album>> {
+        let result = self.block(self.api.artist(&id.id))?;
+        Ok(result
+            .albums
+            .into_iter()
+            .chain(result.singles)
+            .map(|album| self.yt_album(album))
+            .collect())
+    }
+
+    fn genres(&self) -> Result<Vec<Genre>> {
+        Ok(Vec::new())
+    }
+
+    fn search(&self, query: &str) -> Result<SearchResults> {
+        let (tracks, albums) = self.block(async {
+            tokio::try_join!(
+                self.api.search_songs_with(query, false),
+                self.api.search_albums_with(query, false)
+            )
+        })?;
+        Ok(SearchResults {
+            albums: albums
+                .into_iter()
+                .map(|album| self.yt_album(album))
+                .collect(),
+            tracks: tracks
+                .into_iter()
+                .map(|track| self.yt_track(track))
+                .collect(),
+        })
+    }
+
+    fn starred(&self) -> Result<SearchResults> {
+        let tracks = self
+            .block(self.api.liked_songs())?
+            .into_iter()
+            .map(|track| self.yt_track(track))
+            .collect();
+        Ok(SearchResults {
+            albums: Vec::new(),
+            tracks,
+        })
+    }
+
+    fn set_rating(&self, _album: &AlbumId, _rating: u8) -> Result<()> {
+        bail!("YouTube Music does not support album ratings")
+    }
+
+    fn set_starred(&self, item: ItemRef<'_>, on: bool) -> Result<()> {
+        match item {
+            ItemRef::Track(id) => self.block(self.api.rate_track(&id.id, on)),
+            ItemRef::Album(id) => self.block(self.api.rate_playlist(&id.id, on)),
+        }
+    }
+
+    fn scrobble(&self, _track: &TrackId, _submission: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn cover(&self, cover: &CoverKey, _size: u32) -> Result<Vec<u8>> {
+        let response = self
+            .http
+            .get(&cover.id)
+            .call()
+            .context("fetching YouTube Music artwork")?;
+        Ok(response
+            .into_body()
+            .with_config()
+            .limit(64 << 20)
+            .read_to_vec()?)
+    }
+
+    fn public_cover(&self, cover: Option<&CoverKey>, _album: &AlbumId) -> Option<String> {
+        cover.map(|cover| cover.id.clone())
+    }
+
+    fn audio(&self, track: &Track) -> Result<AudioStream> {
+        let video_id = track
+            .location
+            .as_deref()
+            .context("YouTube track has no video id")?
+            .to_owned();
+        let (format, stream) = self
+            .block(self.api.clone().open_audio(&video_id))
+            .with_context(|| format!("opening YouTube Music stream for {}", track.title))?;
+        let length = format.content_length;
+        eprintln!(
+            "YouTube audio: itag={} mime={:?} codec={:?} bytes={length:?}",
+            format.itag, format.mime, format.codec
+        );
+        let format = audio_format(&format.mime, &format.codec);
+        let locator = stream.locator();
+        // The player marks the actual stream URL when it selects live audio.
+        // Some ordinary Home cards have a missing duration too.
+        let live = locator.request().0.split_once('?').is_some_and(|(_, query)| {
+            query.split('&').any(|value| value == "live=1")
+        }) || (length.is_none()
+            && self.block(self.api.player_response(&video_id, ytmusic::Client::Music))
+                .is_ok_and(|metadata| metadata["videoDetails"]["isLive"].as_bool() == Some(true)));
+        if live {
+            return Ok(AudioStream {
+                length: None,
+                format,
+                body: Box::new(LiveSegments {
+                    http: self.http.clone(),
+                    runtime: self.runtime.handle().clone(),
+                    locator,
+                    next: None,
+                    current: Cursor::new(Vec::new()),
+                }),
+                reopen: None,
+                live: true,
+            });
+        }
+        let runtime = self.runtime.handle().clone();
+        let http = self.http.clone();
+        let reopen: crate::provider::Reopen = Arc::new(move |offset| {
+            let total = length.context("missing YouTube audio length")?;
+            anyhow::ensure!(offset < total, "YouTube seek past end");
+            let end = offset.saturating_add(ytmusic::stream::CHUNK - 1).min(total - 1);
+            let request = || {
+                let (url, headers) = locator.request();
+                let mut request = http.get(&url)
+                    .header("Range", format!("bytes={offset}-{end}"));
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                request.config().timeout_global(Some(std::time::Duration::from_secs(30))).build().call()
+            };
+            // Never include signed URLs or raw transport errors in playback diagnostics.
+            let response = match request() {
+                Err(ureq::Error::StatusCode(401 | 403 | 410)) => {
+                    runtime.block_on(locator.renew())
+                        .map_err(|_| anyhow::anyhow!("YouTube stream renewal failed"))?;
+                    request()
+                }
+                result => result,
+            }.map_err(|error| match error {
+                ureq::Error::StatusCode(code) => anyhow::anyhow!("YouTube range HTTP {code}"),
+                _ => anyhow::anyhow!("YouTube range request failed"),
+            })?;
+            let range = response.headers().get("Content-Range").and_then(|h| h.to_str().ok());
+            check_range(response.status().as_u16(), range, offset, end, total)?;
+            // Reader reopens at the next byte when this bounded span runs out.
+            Ok(Box::new(response.into_body().into_reader().take(end - offset + 1)))
+        });
+        let reader = YtReader {
+            runtime: self.runtime.handle().clone(),
+            stream,
+            current: Cursor::new(Vec::new()),
+            received: 0,
+            ended: false,
+        };
+        Ok(AudioStream {
+            length,
+            format,
+            body: Box::new(reader),
+            reopen: Some(reopen),
+            live: false,
+        })
+    }
+
+    fn has_playlists(&self) -> bool {
+        true
+    }
+
+    fn can_add_to_playlists(&self) -> bool {
+        true
+    }
+
+    fn has_moods(&self) -> bool {
+        true
+    }
+
+    fn has_home(&self) -> bool {
+        true
+    }
+
+    fn home(&self, sink: &mut dyn FnMut(HomeFeed)) -> Result<()> {
+        self.block(crate::youtube_home::home(&self.api, &self.id, sink))
+    }
+
+    fn moods(&self) -> Result<Vec<Genre>> {
+        self.block(crate::youtube_home::moods(&self.api, &self.id))
+    }
+
+    fn mood(&self, id: &GenreId) -> Result<Vec<Shelf>> {
+        self.block(crate::youtube_home::mood(&self.api, &self.id, id.as_str()))
+    }
+
+    fn has_radio(&self) -> bool {
+        true
+    }
+
+    fn radio(&self, seed: &RadioSeed, from: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
+        use crate::youtube_home::{album_seed, collection, station};
+        self.block(async {
+            match seed {
+                RadioSeed::Track(id) => station(&self.api, &self.id, id.as_str(), from).await,
+                RadioSeed::Album(id) => {
+                    let seed = album_seed(&self.api, id.as_str()).await?;
+                    collection(&self.api, &self.id, &seed, from).await
+                }
+                RadioSeed::Playlist(id) => {
+                    let list = id.as_str().strip_prefix("VL").unwrap_or(id.as_str());
+                    collection(&self.api, &self.id, &format!("RDAMPL{list}"), from).await
+                }
+            }
+        })
+    }
+
+    fn playlists(&self) -> Result<Vec<Playlist>> {
+        Ok(self
+            .block(self.api.library_playlists())?
+            .into_iter()
+            .map(|playlist| self.playlist_model(playlist))
+            .collect())
+    }
+
+    fn playlist(&self, id: &PlaylistId) -> Result<(Playlist, Vec<Track>)> {
+        let detail = self.block(self.api.playlist(&id.id))?;
+        let playlist = self.playlist_model(detail.playlist);
+        let tracks = detail
+            .tracks
+            .into_iter()
+            .map(|track| self.yt_track(track))
+            .collect();
+        Ok((playlist, tracks))
+    }
+
+    fn create_playlist(&self, name: &str, songs: &[TrackId]) -> Result<()> {
+        let id = self.block(self.api.create_playlist(name))?;
+        for song in songs {
+            self.block(self.api.add_playlist_track(&id, &song.id))?;
+        }
+        Ok(())
+    }
+
+    fn remove_playlist_entry(&self, id: &PlaylistId, row: &crate::provider::PlaylistRemoval) -> Result<()> {
+        let video = row.tracks.get(row.index).context("missing playlist row")?;
+        let entry = row.entry.as_deref().filter(|id| !id.is_empty())
+            .context("YouTube did not supply a playlist entry ID. Reopen the playlist.")?;
+        anyhow::ensure!(!video.id.is_empty() && id.source() == &self.id && video.source() == &self.id,
+            "Invalid playlist entry");
+        self.block(self.api.remove_playlist_track(&id.id, &video.id, entry))?;
+        Ok(())
+    }
+
+    fn update_playlist(
+        &self,
+        id: &PlaylistId,
+        name: Option<&str>,
+        add: &[TrackId],
+    ) -> Result<()> {
+        if let Some(name) = name {
+            self.block(self.api.rename_playlist(&id.id, name))?;
+        }
+        for song in add {
+            self.block(self.api.add_playlist_track(&id.id, &song.id))?;
+        }
+        Ok(())
+    }
+
+    fn delete_playlist(&self, id: &PlaylistId) -> Result<()> {
+        self.block(self.api.delete_playlist(&id.id))
+    }
+    fn rates_albums(&self) -> bool {
+        false
+    }
+}
+
+/// The live CDN returns one short audio fragment per request. Its sequence number,
+/// rather than a byte offset into that fragment, identifies the next audio.
+struct LiveSegments {
+    http: ureq::Agent,
+    runtime: tokio::runtime::Handle,
+    locator: ytmusic::Locator,
+    next: Option<u64>,
+    current: Cursor<Vec<u8>>,
+}
+
+impl LiveSegments {
+    fn fragment(&mut self) -> io::Result<()> {
+        use std::time::Duration;
+
+        for attempt in 0..4 {
+            let (mut url, headers) = self.locator.request();
+            if let Some(sequence) = self.next {
+                use std::fmt::Write;
+                let _ = write!(url, "&sq={sequence}");
+            }
+            let mut request = self.http.get(&url);
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            let mut response = match request.config()
+                .timeout_global(Some(Duration::from_secs(8))).build().call()
+            {
+                Ok(response) => response,
+                Err(ureq::Error::StatusCode(401 | 403 | 410)) if attempt == 0 => {
+                    if self.runtime.block_on(self.locator.renew()).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+            };
+            let sequence: u64 = response.headers().get("x-sequence-num")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| io::Error::other("YouTube live segment has no sequence number"))?;
+            if self.next.is_some_and(|next| next != sequence) {
+                return Err(io::Error::other("YouTube returned a different live segment"));
+            }
+            let mut bytes = Vec::new();
+            response.body_mut().as_reader().take(2 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| io::Error::other("Could not read YouTube live segment"))?;
+            if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+                return Err(io::Error::other("Invalid YouTube live segment size"));
+            }
+            if self.next.is_some() && bytes.get(4..8) == Some(b"ftyp") {
+                let offset = fragment_offset(&bytes)?;
+                bytes.drain(..offset);
+            }
+            self.next = sequence.checked_add(1);
+            self.current = Cursor::new(bytes);
+            return Ok(());
+        }
+        Err(io::Error::other("YouTube live stream stopped delivering audio"))
+    }
+}
+
+fn fragment_offset(mut bytes: &[u8]) -> io::Result<usize> {
+    let total = bytes.len();
+    while let Some(header) = bytes.get(..8) {
+        if &header[4..8] == b"moof" {
+            return Ok(total - bytes.len());
+        }
+        let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        if size < 8 || size > bytes.len() {
+            break;
+        }
+        bytes = &bytes[size..];
+    }
+    Err(io::Error::other("YouTube live segment has no MP4 fragment"))
+}
+
+impl Read for LiveSegments {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let read = self.current.read(output)?;
+        if read > 0 || output.is_empty() {
+            return Ok(read);
+        }
+        self.fragment()?;
+        self.current.read(output)
+    }
+}
+
+fn check_range(status: u16, range: Option<&str>, start: u64, end: u64, total: u64) -> Result<()> {
+    anyhow::ensure!(status == 206, "YouTube range returned HTTP {status}, expected 206");
+    let expected = format!("bytes {start}-{end}/{total}");
+    anyhow::ensure!(
+        range.is_some_and(|r| r.eq_ignore_ascii_case(&expected)),
+        "YouTube Content-Range mismatch, expected {expected}"
+    );
+    Ok(())
+}
+
+struct YtReader {
+    runtime: tokio::runtime::Handle,
+    stream: ytmusic::AudioStream,
+    current: Cursor<Vec<u8>>,
+    received: u64,
+    ended: bool,
+}
+
+impl Read for YtReader {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let count = self.current.read(output)?;
+            if count > 0 {
+                return Ok(count);
+            }
+            if self.ended {
+                return Ok(0);
+            }
+            match self
+                .runtime
+                .block_on(self.stream.chunk())
+                .map_err(|_| {
+                    eprintln!("YouTube audio: chunk failed after {} bytes", self.received);
+                    io::Error::other("YouTube audio download failed")
+                })?
+            {
+                Some(bytes) => {
+                    if self.received == 0 {
+                        eprintln!("YouTube audio: first chunk {} bytes", bytes.len());
+                    }
+                    self.received += bytes.len() as u64;
+                    self.current = Cursor::new(bytes.to_vec());
+                }
+                None => self.ended = true,
+            }
+        }
+    }
+}
+
+pub(crate) fn cover(source: &SourceId, url: Option<&str>) -> Option<CoverKey> {
+    url.map(|url| CoverKey::new(source.clone(), url.to_owned()))
+}
+
+pub(crate) fn map_playlist(source: &SourceId, playlist: ytmusic::Playlist) -> Playlist {
+    Playlist {
+        id: PlaylistId::new(source.clone(), playlist.id),
+        name: playlist.title,
+        song_count: playlist.track_count.unwrap_or_default(),
+        duration: 0,
+        cover: cover(
+            source,
+            playlist
+                .thumbnails
+                .last()
+                .map(|thumbnail| thumbnail.url.as_str()),
+        ),
+        editable: playlist.owned,
+    }
+}
+
+pub(crate) fn map_album(source: &SourceId, album: YtAlbum) -> Album {
+    Album {
+        id: AlbumId::new(source.clone(), album.browse_id),
+        name: album.title,
+        artist: album
+            .artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        year: album.year,
+        song_count: album.track_count.unwrap_or_default(),
+        cover: cover(
+            source,
+            album
+                .thumbnails
+                .last()
+                .map(|thumbnail| thumbnail.url.as_str()),
+        ),
+        ..Album::default()
+    }
+}
+
+pub(crate) fn map_track(source: &SourceId, track: YtTrack) -> Track {
+    let video_id = track.video_id.unwrap_or_default();
+    let album_id = track
+        .album
+        .as_ref()
+        .and_then(|album| album.id.clone())
+        .unwrap_or_default();
+    Track {
+        id: TrackId::new(source.clone(), video_id.clone()),
+        title: track.title,
+        artist: track
+            .artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        album: track
+            .album
+            .as_ref()
+            .map_or_else(String::new, |album| album.name.clone()),
+        duration: track
+            .duration
+            .map_or(0, |duration| duration.as_secs() as u32),
+        cover: cover(
+            source,
+            track
+                .thumbnails
+                .last()
+                .map(|thumbnail| thumbnail.url.as_str()),
+        ),
+        album_id: AlbumId::new(source.clone(), album_id),
+        starred: track
+            .liked
+            .filter(|liked| *liked)
+            .map(|_| "liked".to_owned()),
+        // Stored here so playback and playlist mutation retain YouTube's opaque video id.
+        location: Some(video_id),
+        playlist_entry: track.set_video_id,
+        format: Some("webm".to_owned()),
+        ..Track::default()
+    }
+}
+
+fn audio_format(mime: &str, codec: &str) -> String {
+    let value = format!("{mime} {codec}").to_lowercase();
+    if value.contains("opus") {
+        "webm".into()
+    } else if value.contains("mp4") || value.contains("aac") || value.contains("mp4a") {
+        "mp4".into()
+    } else {
+        "webm".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays `seconds` of a stream, which has to be sound and not silence.
+    fn listen(decoder: &mut crate::stream::Track, seconds: usize) {
+        use rodio::Source;
+        let samples = seconds * decoder.sample_rate().get() as usize * decoder.channels().get() as usize;
+        let heard: Vec<f32> = decoder.by_ref().take(samples).collect();
+        assert_eq!(heard.len(), samples, "the stream ended early");
+        assert!(heard.iter().any(|sample| sample.abs() > 0.01), "only silence");
+    }
+
+    /// One of the round-the-clock stations of 39ch, Hatsune Miku's channel, from a search
+    /// for what's on air.
+    fn station(source: &SourceId) -> Result<Track> {
+        let page = ureq::get("https://www.youtube.com/results?search_query=39ch+station+miku&sp=EgJAAQ%253D%253D")
+            .header("Cookie", "SOCS=CAI").call()?.into_body().read_to_string()?;
+        let id = page.split_once(r#""content":"39ch |"#)
+            .and_then(|(_, card)| card.split_once(r#""contentId":""#))
+            .and_then(|(_, id)| id.get(..11)).context("no 39ch station is on air")?;
+        Ok(Track { id: TrackId::new(source.clone(), id), location: Some(id.into()), ..Track::default() })
+    }
+
+    /// Signed out: a search, a song played and seeked, the stream url QuickJS has to
+    /// decipher, and a 39ch station over several of its segments.
+    #[test]
+    #[ignore = "plays from YouTube Music over the network"]
+    fn live_youtube_playback() -> Result<()> {
+        let config = SourceConfig::new(SourceKind::YouTube, SERVER, "guest", false);
+        let mut provider = YouTubeProvider::new(&config, "SAPISID=guest")?;
+        provider.api = Arc::new(YtMusic::anonymous());
+        let song = provider.search("Hatsune Miku Senbonzakura")?.tracks.into_iter().next().context("no songs")?;
+        let mut playing = crate::stream::open(&provider, &song)?;
+        listen(&mut playing, 5);
+        rodio::Source::try_seek(&mut playing, std::time::Duration::from_secs(90)).unwrap();
+        listen(&mut playing, 5);
+
+        let id = song.location.as_deref().unwrap();
+        let (format, stream) = provider.block(provider.api.open_audio_via(id, ytmusic::Client::TvSamsung))?;
+        let runtime = provider.runtime.handle().clone();
+        listen(&mut crate::stream::decoder(AudioStream {
+            length: format.content_length,
+            format: audio_format(&format.mime, &format.codec),
+            body: Box::new(YtReader { runtime, stream, current: Cursor::default(), received: 0, ended: false }),
+            reopen: None,
+            live: false,
+        })?, 5);
+
+        let mut live = crate::stream::open_for_playback(&provider, &station(&provider.id)?)?;
+        assert!(live.live.is_some(), "a station plays as a broadcast");
+        listen(&mut live.decoder, 25);
+        Ok(())
+    }
+
+    /// Signed in, where every song first asks for a Premium stream. Only reads the account.
+    #[test]
+    #[ignore = "requires a signed-in YouTube Music account"]
+    fn live_youtube_home() -> Result<()> {
+        let sources = crate::config::SourcesConfig::load().context("no sources")?;
+        let config = sources.sources.iter().find(|s| s.kind == SourceKind::YouTube).context("no YouTube source")?;
+        let provider = YouTubeProvider::new(config, &config.secret()?)?;
+        let mut feed = HomeFeed::default();
+        provider.home(&mut |update| feed = update)?;
+        let songs: Vec<&Track> = feed.shelves.iter().flat_map(|shelf| &shelf.items).chain(&feed.listen_again)
+            .filter_map(|item| match item { crate::provider::ShelfItem::Track(track) => Some(track), _ => None })
+            .chain(&feed.quick_picks).collect();
+        let recommended = songs.iter().find(|track| track.title.contains("39ch"));
+        eprintln!("home: {} shelves, {} songs, 39ch among them: {}", feed.shelves.len(), songs.len(), recommended.is_some());
+        listen(&mut crate::stream::open(&provider, songs.first().context("no songs at home")?)?, 5);
+        let live = recommended.map_or_else(|| station(&provider.id), |track| Ok((*track).clone()))?;
+        let mut live = crate::stream::open_for_playback(&provider, &live)?;
+        assert!(live.live.is_some(), "a station plays as a broadcast");
+        listen(&mut live.decoder, 15);
+        Ok(())
+    }
+
+    #[test]
+    fn range_must_cover_the_requested_bytes_of_the_same_file() {
+        let check = |status, range| check_range(status, range, 10, 19, 30);
+        assert!(check(206, Some("bytes 10-19/30")).is_ok());
+        assert!(check(200, Some("bytes 10-19/30")).is_err());
+        assert!(check(206, None).is_err());
+        assert!(check(206, Some("bytes 0-19/30")).is_err());
+        assert!(check(206, Some("bytes 10-18/30")).is_err());
+        assert!(check(206, Some("bytes 10-19/31")).is_err());
+    }
+}

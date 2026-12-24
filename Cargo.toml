@@ -1,0 +1,151 @@
+[package]
+name = "larplayer"
+version = "0.1.3"
+edition = "2024"
+description = "A music player for local files and Navidrome/Subsonic servers, built with GPUI. Behaviour follows Lollypop."
+license = "GPL-3.0-or-later"
+repository = "https://github.com/omarsaifuddin/LARPlayer"
+
+[dependencies]
+# A channel for pages that arrive a lot at a time (a service's home feed).
+futures = "0.3"
+# The system's IANA time zone, which Spotify's home page asks for.
+jiff = "0.2"
+# Our shader library (its own repository), on the vendored GPUI below.
+gpui-webgl = { git = "https://github.com/omarsaifuddin/gpui-webgl", rev = "53ccf4d" }
+# GPUI's platform backends are only published in its git repo: pin a commit.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f" }
+anyhow = "1"
+aes = "0.9"
+base64 = "0.23"
+ctr = "0.10"
+spotifyapis = { path = "spotifyapis" }
+# Sonora's YouTube Music InnerTube client (vendored for a patched QuickJS, see its Cargo.toml)
+# and its native, ephemeral sign-in webview.
+ytmusic = { path = "vendor/ytmusic" }
+webview = { git = "https://github.com/sonorahq/sonora", rev = "7c443ec", package = "webview" }
+tokio = { version = "1.54", features = ["rt-multi-thread", "net", "fs", "io-util", "macros", "process", "sync", "time"] }
+dirs = "7"
+fastrand = "2"
+# Already in the tree through GPUI; used to find a cover's colours.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+keyring = "4"
+# Already in the tree through GPUI: draws the wordmark from its SVG at the size it shows.
+resvg = { version = "0.49", default-features = false }
+# Reads and writes tags in place (MIT OR Apache-2.0).
+lofty = "0.26"
+md5 = "0.8"
+# Sonora's Rodio revision registers libopus with Symphonia for both Ogg and WebM.
+rodio = { git = "https://github.com/sonorahq/rodio", rev = "aae5ad20127b258f293c1a073d3692bfa81c52ac", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-mkv", "symphonia-libopus"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["mkv"] }
+# The clock's local month and hour, for the ribbon's monthly colours and its daylight.
+time = { version = "0.3", features = ["local-offset"] }
+rpassword = "7"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+unicode-segmentation = "1"
+# Both already in the tree: Tidal's DASH manifests and the addresses in them.
+roxmltree = "0.21"
+url = "2"
+ureq = { version = "3", features = ["json"] }
+# Translates LiquidGlass's WebGL shaders for the GPU APIs GPUI draws with.
+naga = { version = "31", features = ["glsl-in", "wgsl-out", "hlsl-out", "spv-out"] }
+bitcode = { version = "0.6", features = ["serde"] }
+
+# GPUI's macOS backend compiles Metal shaders at build time with Xcode's `metal`
+# and `metallib`, which the Command Line Tools do not ship. On macOS, compile the
+# shaders at startup through the Metal framework instead; every other target keeps
+# the default build-time shader compilation.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+block2 = "0.6"
+# The Album colours backdrop's own layer under the GPUI view (mac_backdrop).
+raw-window-handle = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAttributedString", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSParagraphStyle", "NSResponder", "NSScreen", "NSText", "NSTrackingArea", "NSView", "NSColor", "NSStringDrawing", "objc2-quartz-core"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAAnimation", "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CATextLayer", "CATransaction", "CAMetalLayer", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
+# The XRB wave drawn directly on its own Metal layer beneath GPUI (mac_xrb).
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLArgument", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes"] }
+objc2-media-player = { version = "0.3.2", default-features = false, features = ["std", "block2", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "MPNowPlayingInfoCenter", "MPMediaItem"] }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f", features = ["runtime_shaders", "font-kit"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f" }
+
+# LiquidGlass's own WebGL shaders, run on GPUI's D3D11 device for the Aero bubbles.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
+# The window's HWND, to give it the theme's icon (already in the tree through GPUI).
+raw-window-handle = "0.6"
+# The patched D3D11 renderer's device and external images (vendor/gpui).
+gpui_renderer_d3d11 = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f" }
+# The Windows platform with GPUI's wgpu renderer as well (CANDYCANE_RENDERER=wgpu).
+gpui_platform_windows = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f", features = ["wgpu"] }
+
+# Audio decoding is too slow unoptimised: optimise dependencies even in dev.
+[profile.dev.package."*"]
+opt-level = 2
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+# `cargo test --workspace` also tests the Spotify and YouTube Music clients.
+[workspace]
+members = ["spotifyapis", "vendor/ytmusic"]
+exclude = ["vendor/gpui"]
+
+[features]
+ui-tests = ["gpui/test-support"]
+
+# The app, as LARPlayer.exe (the package name stays lowercase, as Cargo wants).
+[[bin]]
+name = "LARPlayer"
+path = "src/main.rs"
+
+# GPUI with LARPlayer's patches (vendor/gpui, from rev 569d7cb): its renderers lend their GPU
+# device and draw app-rendered textures as images, for the liquid glass bubbles.
+[patch."https://github.com/zed-industries/gpui"]
+derive_refineable = { path = "vendor/gpui/crates/refineable/derive_refineable" }
+gpui = { path = "vendor/gpui/crates/gpui" }
+gpui_macros = { path = "vendor/gpui/crates/gpui_macros" }
+gpui_platform = { path = "vendor/gpui/crates/gpui_platform" }
+gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple" }
+gpui_platform_ios = { path = "vendor/gpui/crates/gpui_platform_ios" }
+gpui_platform_linux = { path = "vendor/gpui/crates/gpui_platform_linux" }
+gpui_platform_macos = { path = "vendor/gpui/crates/gpui_platform_macos" }
+gpui_platform_web = { path = "vendor/gpui/crates/gpui_platform_web" }
+gpui_platform_windows = { path = "vendor/gpui/crates/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui/crates/gpui_renderer_d3d11" }
+gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu" }
+gpui_scheduler = { path = "vendor/gpui/crates/gpui_scheduler" }
+gpui_shared_string = { path = "vendor/gpui/crates/gpui_shared_string" }
+gpui_util = { path = "vendor/gpui/crates/gpui_util" }
+http_client = { path = "vendor/gpui/crates/http_client" }
+refineable = { path = "vendor/gpui/crates/refineable" }
+sum_tree = { path = "vendor/gpui/crates/sum_tree" }
+
+# gpui-webgl depends on the GPUI branch with GPU surfaces; use the vendored copy (a superset).
+[patch."https://github.com/omarsaifuddin/gpui-paint-surface"]
+derive_refineable = { path = "vendor/gpui/crates/refineable/derive_refineable" }
+gpui = { path = "vendor/gpui/crates/gpui" }
+gpui_macros = { path = "vendor/gpui/crates/gpui_macros" }
+gpui_platform = { path = "vendor/gpui/crates/gpui_platform" }
+gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple" }
+gpui_platform_ios = { path = "vendor/gpui/crates/gpui_platform_ios" }
+gpui_platform_linux = { path = "vendor/gpui/crates/gpui_platform_linux" }
+gpui_platform_macos = { path = "vendor/gpui/crates/gpui_platform_macos" }
+gpui_platform_web = { path = "vendor/gpui/crates/gpui_platform_web" }
+gpui_platform_windows = { path = "vendor/gpui/crates/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui/crates/gpui_renderer_d3d11" }
+gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu" }
+gpui_scheduler = { path = "vendor/gpui/crates/gpui_scheduler" }
+gpui_shared_string = { path = "vendor/gpui/crates/gpui_shared_string" }
+gpui_util = { path = "vendor/gpui/crates/gpui_util" }
+http_client = { path = "vendor/gpui/crates/http_client" }
+refineable = { path = "vendor/gpui/crates/refineable" }
+sum_tree = { path = "vendor/gpui/crates/sum_tree" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple", features = ["test-support", "runtime_shaders"] }

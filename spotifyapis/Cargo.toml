@@ -1,0 +1,30 @@
+[package]
+name = "spotifyapis"
+version = "0.53.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/omarsaifuddin/LARPlayer"
+
+[dependencies]
+tokio-util = { version = "0.7", features = ["codec"] }
+shannon = "0.2"
+num-bigint = "0.5"
+anyhow = "1"
+percent-encoding = "2.3"
+fastrand = "2.5"
+base64 = "0.23"
+bytes = "1"
+flate2 = "1"
+futures = "0.3"
+log = "0.4"
+prost-types = "0.14"
+prost = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "brotli", "deflate", "form", "gzip", "json", "query", "rustls-no-provider", "http2", "socks"] }
+ring = "0.17"
+roxmltree = "0.21"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tempfile = "3.27"
+tokio = { version = "1.54", features = ["rt-multi-thread", "net", "fs", "io-util", "macros", "process", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-native-roots"] }

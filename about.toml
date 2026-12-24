@@ -1,0 +1,9 @@
+# What `cargo about` puts in THIRD-PARTY-LICENSES.txt, for the installer and the macOS bundle.
+# A licence that isn't listed here fails the build: check that it goes with the GPL, then add it.
+accepted = [
+    "MIT", "Apache-2.0", "BSD-3-Clause", "BSD-2-Clause", "ISC", "Zlib", "Unicode-3.0",
+    "MPL-2.0", "CDLA-Permissive-2.0", "Unlicense", "GPL-3.0-or-later",
+]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
