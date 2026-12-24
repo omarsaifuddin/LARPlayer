@@ -5817,6 +5817,13 @@ impl Main {
                     cx,
                 ))
                 .child(self.tick_box(
+                    "xrb-flat-icons",
+                    "Flat white icons",
+                    self.settings.xrb.flat_icons,
+                    |s| &mut s.xrb.flat_icons,
+                    cx,
+                ))
+                .child(self.tick_box(
                     "xrb-full-rate",
                     "Match display refresh rate",
                     self.settings.xrb.full_rate,
@@ -9149,6 +9156,7 @@ impl Render for Main {
             }
         }
         AERO.store(self.settings.theme == Theme::Aero, Ordering::Relaxed);
+        icons::FLAT_RIBBON.store(self.settings.xrb.flat_icons, Ordering::Relaxed);
         DEFAULT_FONT_ON.store(self.settings.font == DEFAULT_FONT, Ordering::Relaxed);
         COVERS.with_borrow_mut(Vec::clear);
         SETTINGS_PANE.set(None);

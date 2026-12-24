@@ -1,7 +1,7 @@
 //! The hearts and the shelves' arrows, drawn in VectorCraft (`assets/icons`), a set for each
-//! theme: the sidebar's line work for album colours, coloured glass for Aero, solid white
-//! shapes for Ribbon.
-use super::{Key, cached, padded};
+//! theme: the sidebar's line work for album colours, coloured glass for Aero, solid shapes
+//! for Ribbon.
+use super::{Key, cached, flat_ribbon, padded, ribbon_svg};
 use crate::config::Theme;
 use gpui::{Hsla, Image, ImageFormat, RenderImage, Rgba};
 use resvg::{tiny_skia, usvg};
@@ -39,7 +39,7 @@ impl Control {
 
     /// The icon `side` device pixels square. `tint` is the theme's colour: Aero's glass takes
     /// its hue, as the sliders do, and a liked heart in album colours is all of it. Ribbon's
-    /// stay white.
+    /// have a finish of their own (`ribbon_svg`).
     pub fn image(self, theme: Theme, side: u32, tint: Hsla) -> Arc<RenderImage> {
         let colour = self.colour(theme, tint);
         cached(Key::Control(self, theme, side, colour), || {
@@ -67,7 +67,7 @@ impl Control {
         })
     }
 
-    /// Only what of `tint` changes the icon, so each is drawn once.
+    /// Only what changes the icon of `tint`, or Ribbon's finish, so each is drawn once.
     fn colour(self, theme: Theme, tint: Hsla) -> [u16; 3] {
         match (theme, self) {
             (Theme::Aero, _) => [(tint.h * 360.).round() as u16, 0, 0],
@@ -75,12 +75,17 @@ impl Control {
                 let c = Rgba::from(tint);
                 [c.r, c.g, c.b].map(|v| (v * 255.).round() as u16)
             }
+            (Theme::Xrb, _) => [flat_ribbon() as u16, 0, 0],
             _ => [0; 3],
         }
     }
 
     fn pixels(self, theme: Theme, side: u32, colour: [u16; 3]) -> image::RgbaImage {
-        let tree = usvg::Tree::from_str(self.svg(theme), &usvg::Options::default()).expect("control SVG");
+        let svg = match theme {
+            Theme::Xrb => ribbon_svg(self.svg(theme), colour[0] == 1),
+            _ => self.svg(theme).into(),
+        };
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("control SVG");
         let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
         let scale = side as f32 / 24.;
         resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
@@ -127,6 +132,11 @@ mod tests {
             assert!(red[0] > red[1] + 30 && green[1] > green[0] + 30, "{theme:?} {red:?} {green:?}");
         }
         let [r, _, b] = look(Control::Hearted, Theme::Xrb, 0.);
-        assert!(r.abs_diff(b) < 12, "Ribbon's stays white");
+        assert!((150..225).contains(&r), "the player buttons' greys: {r}");
+        crate::icons::FLAT_RIBBON.store(true, std::sync::atomic::Ordering::Relaxed);
+        let [flat, ..] = look(Control::Hearted, Theme::Xrb, 0.);
+        crate::icons::FLAT_RIBBON.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(flat > 245, "flat white: {flat}");
+        assert!(r.abs_diff(b) < 12, "Ribbon's stays grey");
     }
 }

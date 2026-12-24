@@ -1,7 +1,7 @@
 //! Shared 24-point navigation paths laid out in VectorCraft, and Ribbon's own set of solid
-//! white shapes (`assets/icons/ribbon`). Rasterize once per size and theme, independent of
+//! shapes (`assets/icons/ribbon`). Rasterize once per size and theme, independent of
 //! the continuously changing backdrop colour.
-use super::{Key, cached, padded};
+use super::{Key, cached, flat_ribbon, padded, ribbon_svg};
 use crate::config::Theme;
 use gpui::RenderImage;
 use resvg::{tiny_skia, usvg};
@@ -116,7 +116,8 @@ impl Nav {
     }
 
     pub fn image(self, theme: Theme, side: u32) -> Arc<RenderImage> {
-        cached(Key::Navigation(self, theme, side), || {
+        let flat = theme == Theme::Xrb && flat_ribbon();
+        cached(Key::Navigation(self, theme, side, flat), || {
             let path = self.path();
             let (stroke, width, rim) = match theme {
                 Theme::Aero => (
@@ -138,9 +139,9 @@ impl Nav {
                     {rim}<path stroke="{stroke}" stroke-width="{width}" d="{path}"/>
                 </g></svg>"##
             );
-            let svg = if theme == Theme::Xrb { self.ribbon() } else { &lines };
+            let svg = if theme == Theme::Xrb { ribbon_svg(self.ribbon(), flat) } else { lines };
             let tree =
-                usvg::Tree::from_str(svg, &usvg::Options::default()).expect("navigation SVG");
+                usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("navigation SVG");
             let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
             let scale = side as f32 / 24.;
             resvg::render(

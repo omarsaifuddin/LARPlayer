@@ -210,7 +210,7 @@ pub fn paint(at: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
 
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
-    Navigation(Nav, crate::config::Theme, u32),
+    Navigation(Nav, crate::config::Theme, u32, bool),
     Control(Control, crate::config::Theme, u32, [u16; 3]),
     Glyph(Glyph, u32, [u8; 4]),
     Xrb(Glyph, u32),
@@ -245,6 +245,32 @@ pub fn glyph(kind: Glyph, side: u32, color: Rgba) -> Arc<RenderImage> {
             bgra([mix(color.r), mix(color.g), mix(color.b)], a)
         })
     })
+}
+
+/// Ribbon's icons in flat white, not the player buttons' greys (`XrbLook::flat_icons`).
+pub static FLAT_RIBBON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn flat_ribbon() -> bool {
+    FLAT_RIBBON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One of Ribbon's icons (white shapes, 24 across) with its finish on: flat white over a
+/// faint shadow, or `xrb`'s, greys darkening down the icon over a shadow cast to the right.
+fn ribbon_svg(shapes: &str, flat: bool) -> String {
+    let (foot, [dx, dy, blur, dark]) = if flat { ("#fff", [0., 0.7, 0.8, 0.45]) } else { ("#999", [0.7, 1.2, 0.7, 0.75]) };
+    let head = if flat { "#fff" } else { "#e8e8e8" };
+    let shapes = shapes.replace("#ffffff", "url(#face)");
+    let open = shapes.find("<svg").and_then(|at| shapes[at..].find('>').map(|end| at + end + 1)).expect("an SVG");
+    let close = shapes.rfind("</svg>").expect("an SVG");
+    format!(
+        r##"{}<linearGradient id="face" gradientUnits="userSpaceOnUse" x1="0" y1="2" x2="0" y2="22">
+        <stop stop-color="{head}"/><stop offset="1" stop-color="{foot}"/></linearGradient>
+        <filter id="cast" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
+        <feDropShadow dx="{dx}" dy="{dy}" stdDeviation="{blur}" flood-color="#000" flood-opacity="{dark}"/></filter>
+        <g filter="url(#cast)">{}</g></svg>"##,
+        &shapes[..open],
+        &shapes[open..close],
+    )
 }
 
 /// `kind` as the PS3 music player draws it, `h` device pixels tall and `aspect` times

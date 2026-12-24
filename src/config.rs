@@ -774,6 +774,8 @@ pub struct XrbLook {
     pub colour: XrbColour,
     /// The background's hue with `colour` set to a hue of its own.
     pub hue: f32,
+    /// The sidebar's icons, arrows and hearts in flat white, not the player buttons' greys.
+    pub flat_icons: bool,
 }
 
 /// How the sidebar shows.
@@ -820,6 +822,7 @@ impl Default for XrbLook {
             position: 0.5,
             colour: XrbColour::Album,
             hue: 0.62,
+            flat_icons: false,
         }
     }
 }
