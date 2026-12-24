@@ -1,6 +1,6 @@
 //! The hearts and the shelves' arrows, drawn in VectorCraft (`assets/icons`), a set for each
 //! theme: the sidebar's line work for album colours, coloured glass for Aero, solid shapes
-//! for Ribbon.
+//! for Ribbon. Shuffle and repeat are album colours' only: the other two themes have `Glyph`s.
 use super::{Key, cached, flat_ribbon, padded, ribbon_svg};
 use crate::config::Theme;
 use gpui::{Hsla, Image, ImageFormat, RenderImage, Rgba};
@@ -17,9 +17,19 @@ pub enum Control {
     Heart,
     /// The heart of something liked.
     Hearted,
+    Shuffle,
+    /// Shuffling whole albums: a record among the arrows.
+    ShuffleAlbums,
+    Repeat,
+    RepeatOne,
 }
 
 impl Control {
+    /// Drawn all in the colour it's given.
+    fn one_colour(self) -> bool {
+        !matches!(self, Self::Back | Self::On | Self::Heart)
+    }
+
     fn svg(self, theme: Theme) -> &'static str {
         macro_rules! set {
             ($name:literal) => {
@@ -27,6 +37,10 @@ impl Control {
                     Self::Back | Self::On => include_str!(concat!("../../assets/icons/", $name, "-arrow.svg")),
                     Self::Heart => include_str!(concat!("../../assets/icons/", $name, "-heart.svg")),
                     Self::Hearted => include_str!(concat!("../../assets/icons/", $name, "-heart-on.svg")),
+                    Self::Shuffle => include_str!("../../assets/icons/album-shuffle.svg"),
+                    Self::ShuffleAlbums => include_str!("../../assets/icons/album-shuffle-albums.svg"),
+                    Self::Repeat => include_str!("../../assets/icons/album-repeat.svg"),
+                    Self::RepeatOne => include_str!("../../assets/icons/album-repeat-one.svg"),
                 }
             };
         }
@@ -38,7 +52,7 @@ impl Control {
     }
 
     /// The icon `side` device pixels square. `tint` is the theme's colour: Aero's glass takes
-    /// its hue, as the sliders do, and a liked heart in album colours is all of it. Ribbon's
+    /// its hue, as the sliders do, and in album colours a liked heart, shuffle and repeat are all of it. Ribbon's
     /// have a finish of their own (`ribbon_svg`).
     pub fn image(self, theme: Theme, side: u32, tint: Hsla) -> Arc<RenderImage> {
         let colour = self.colour(theme, tint);
@@ -71,7 +85,7 @@ impl Control {
     fn colour(self, theme: Theme, tint: Hsla) -> [u16; 3] {
         match (theme, self) {
             (Theme::Aero, _) => [(tint.h * 360.).round() as u16, 0, 0],
-            (Theme::Album, Self::Hearted) => {
+            (Theme::Album, _) if self.one_colour() => {
                 let c = Rgba::from(tint);
                 [c.r, c.g, c.b].map(|v| (v * 255.).round() as u16)
             }
@@ -101,7 +115,7 @@ impl Control {
                     let c = Rgba::from(Hsla { h, ..drawn });
                     [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
                 }
-                (Theme::Album, Self::Hearted) => colour.map(|v| v as u8),
+                (Theme::Album, _) if self.one_colour() => colour.map(|v| v as u8),
                 _ => [p.red(), p.green(), p.blue()],
             };
             image::Rgba([r, g, b, p.alpha()])
@@ -130,6 +144,10 @@ mod tests {
         for theme in [Theme::Album, Theme::Aero] {
             let (red, green) = (look(Control::Hearted, theme, 0.), look(Control::Hearted, theme, 1. / 3.));
             assert!(red[0] > red[1] + 30 && green[1] > green[0] + 30, "{theme:?} {red:?} {green:?}");
+        }
+        for kind in [Control::Shuffle, Control::ShuffleAlbums, Control::Repeat, Control::RepeatOne] {
+            let [r, g, _] = look(kind, Theme::Album, 0.);
+            assert!(r > g + 30, "{kind:?} takes the accent when on: {r} {g}");
         }
         let [r, _, b] = look(Control::Hearted, Theme::Xrb, 0.);
         assert!((150..225).contains(&r), "the player buttons' greys: {r}");

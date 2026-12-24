@@ -7652,8 +7652,11 @@ impl Main {
 
     /// One of the theme's drawn controls, in its colour.
     fn control(&self, kind: Control, side: f32) -> impl IntoElement + use<> {
+        self.control_in(kind, side, self.control_tint())
+    }
+
+    fn control_in(&self, kind: Control, side: f32, tint: Hsla) -> impl IntoElement + use<> {
         let theme = self.settings.theme;
-        let tint = self.control_tint();
         canvas(
             |_, _, _| {},
             move |b, _, window, _| {
@@ -7678,6 +7681,27 @@ impl Main {
             }
             .into_any_element()
         })
+    }
+
+    /// Shuffle or repeat in album colours: the accent when it's on, faint when it's off.
+    fn mode_button(&self, id: &'static str, kind: Control, on: bool, tip: &'static str) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.bg(glass()))
+            .active(|s| s.bg(glass_hover()))
+            .child(
+                div()
+                    .when(!on, |d| d.opacity(0.55))
+                    .child(self.control_in(kind, 20., if on { self.control_tint() } else { text().into() })),
+            )
+            .tooltip(navigation::tip(tip))
     }
 
     /// The playing song's heart, `side` across: likes it, or takes the like back.
@@ -8432,11 +8456,6 @@ impl Main {
             ),
             None => Default::default(),
         };
-        let repeat = match self.queue.repeat {
-            Repeat::None => "Repeat: off",
-            Repeat::All => "Repeat: all",
-            Repeat::Track => "Repeat: one",
-        };
         let up_next = self.queue.up_next().len();
         let xrb = self.settings.theme == Theme::Xrb;
         // Aero's capsule layout carries volume, shuffle and repeat in its tray.
@@ -8510,8 +8529,6 @@ impl Main {
             .child(
                 // The two sides share what's left equally, so the transport sits in the middle of
                 // the window whatever its width.
-                // ponytail: in a very narrow window the right side clips; fold shuffle and
-                // repeat into icons if that bites.
                 div()
                     .h(px(72.))
                     .flex()
@@ -8619,23 +8636,33 @@ impl Main {
                             })
                             .when(!tray, |d| d.child(self.volume_control(cx)))
                             .when(!xrb && !tray, |d| {
-                                d.child(button(
-                                    "shuffle",
-                                    match self.queue.shuffle() {
-                                        Shuffle::Off => "Shuffle: off",
-                                        Shuffle::Tracks => "Shuffle: tracks",
-                                        Shuffle::Albums => "Shuffle: albums",
-                                    },
-                                    cx.listener(|this, _, _, cx| {
-                                        let mode = this.queue.shuffle().cycle();
-                                        this.set_shuffle(mode, cx);
-                                    }),
-                                ))
-                                .child(button(
-                                    "repeat",
-                                    repeat,
-                                    cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
-                                ))
+                                let (shuffle, shuffling) = match self.queue.shuffle() {
+                                    Shuffle::Off => (Control::Shuffle, "Shuffle: off"),
+                                    Shuffle::Tracks => (Control::Shuffle, "Shuffle: tracks"),
+                                    Shuffle::Albums => (Control::ShuffleAlbums, "Shuffle: albums"),
+                                };
+                                let (repeat, repeating) = match self.queue.repeat {
+                                    Repeat::None => (Control::Repeat, "Repeat: off"),
+                                    Repeat::All => (Control::Repeat, "Repeat: all"),
+                                    Repeat::Track => (Control::RepeatOne, "Repeat: one"),
+                                };
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .gap_1()
+                                        .child(
+                                            self.mode_button("shuffle", shuffle, self.queue.shuffle() != Shuffle::Off, shuffling)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let mode = this.queue.shuffle().cycle();
+                                                    this.set_shuffle(mode, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            self.mode_button("repeat", repeat, self.queue.repeat != Repeat::None, repeating)
+                                                .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx))),
+                                        ),
+                                )
                             }),
                     ),
             )
