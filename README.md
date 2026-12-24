@@ -11,6 +11,25 @@ A desktop music player in Rust and [GPUI](https://github.com/zed-industries/gpui
 files, Navidrome and other Subsonic/OpenSubsonic servers, Tidal, Spotify and YouTube Music. Its
 behaviour follows [Lollypop](https://gitlab.gnome.org/World/lollypop) and [Sonora](https://github.com/sonorahq/sonora).
 
+## Themes that follow the music
+
+LARPlayer takes its colours from the album that's playing, down to the glass icons and sliders:
+
+| Aero (Aurora) | Ribbon |
+|---|---|
+| ![The Aero theme turned red by a red album cover, with soap bubbles bending the cover](assets/screenshots/aero-aurora-colour.webp) | ![The Ribbon theme turned red by the same cover](assets/screenshots/ribbon-colour.webp) |
+
+A black-and-white cover has no colour to give. Aero falls back to colours of its own, while Ribbon
+and Album colours go grey along with it:
+
+| Aero (Aurora) | Aero (Skyline) |
+|---|---|
+| ![The Aero theme in Aurora's green beside a monochrome cover](assets/screenshots/aero-aurora-monochrome.webp) | ![The Aero theme in Skyline's blue beside the same cover](assets/screenshots/aero-skyline-monochrome.webp) |
+
+| Ribbon | Album colours |
+|---|---|
+| ![The Ribbon theme in greys beside the same cover](assets/screenshots/ribbon-monochrome.webp) | ![The Album colours theme in greys beside the same cover](assets/screenshots/album-colours-monochrome.webp) |
+
 ## Before you add a streaming service
 
 LARPlayer isn't made, endorsed or supported by Spotify, Tidal, Google or any other company named
