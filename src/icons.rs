@@ -7,7 +7,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod controls;
 mod navigation;
+pub use controls::Control;
 pub use navigation::Nav;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -209,6 +211,7 @@ pub fn paint(at: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
     Navigation(Nav, crate::config::Theme, u32),
+    Control(Control, crate::config::Theme, u32, [u16; 3]),
     Glyph(Glyph, u32, [u8; 4]),
     Xrb(Glyph, u32),
     Gloss([u32; 3], u32, u32, u32),

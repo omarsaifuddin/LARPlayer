@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <radialGradient id="radial-gradient-1" cx="12" cy="12.8" r="11.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000000" stop-opacity="0.55"/>
+      <stop offset="0.84" stop-color="#000000" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-1" x1="12" y1="1.4" x2="12" y2="21.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0b5c84"/>
+      <stop offset="0.5" stop-color="#0a7eb8"/>
+      <stop offset="1" stop-color="#38b9fa"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-2" x1="12" y1="1" x2="12" y2="21.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#deeff7"/>
+      <stop offset="0.6" stop-color="#89c7e6"/>
+      <stop offset="1" stop-color="#bae3f7"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-2" cx="12" cy="19.4" r="8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b8e7ff" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#66ccff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-3" x1="12" y1="1.9" x2="12" y2="11.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.1"/>
+    </linearGradient>
+  </defs>
+  <title>aero-arrow</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <circle cx="12" cy="12.8" r="11.2" fill="url(#radial-gradient-1)"/>
+    <circle cx="12" cy="11.4" r="10" fill="url(#linear-gradient-1)" stroke="url(#linear-gradient-2)" stroke-width="0.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <ellipse cx="12" cy="15.5" rx="8" ry="5.5" fill="url(#radial-gradient-2)"/>
+    <ellipse cx="12" cy="6.55" rx="7.7" ry="4.65" fill="url(#linear-gradient-3)"/>
+    <polyline points="13.8,8.2 9.7,12.3 13.8,16.4" fill="none" stroke="#03283a" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="13.8,7.4 9.7,11.5 13.8,15.6" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

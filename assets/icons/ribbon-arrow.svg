@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <radialGradient id="radial-gradient-1" cx="12" cy="12.8" r="11.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000000" stop-opacity="0.7"/>
+      <stop offset="0.84" stop-color="#000000" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-1" x1="12" y1="1.4" x2="12" y2="21.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#b2b6bd"/>
+      <stop offset="0.8" stop-color="#5d6067"/>
+      <stop offset="1" stop-color="#8b8f96"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-2" x1="12" y1="2.8" x2="12" y2="20.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.3" stop-color="#e6e8ec"/>
+      <stop offset="0.48" stop-color="#bcc0c8"/>
+      <stop offset="0.52" stop-color="#868a93"/>
+      <stop offset="0.8" stop-color="#bfc3ca"/>
+      <stop offset="1" stop-color="#f6f7f9"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-3" x1="12" y1="2.8" x2="12" y2="20.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3f4147" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.8"/>
+    </linearGradient>
+  </defs>
+  <title>ribbon-arrow</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <circle cx="12" cy="12.8" r="11.2" fill="url(#radial-gradient-1)"/>
+    <circle cx="12" cy="11.5" r="10.1" fill="url(#linear-gradient-1)" stroke="#2a2b2e" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="12" cy="11.5" r="8.7" fill="url(#linear-gradient-2)" stroke="url(#linear-gradient-3)" stroke-width="0.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="13.8,8.2 9.7,12.3 13.8,16.4" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="13.8,7.4 9.7,11.5 13.8,15.6" fill="none" stroke="#1b1c1e" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

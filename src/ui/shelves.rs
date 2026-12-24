@@ -61,23 +61,19 @@ impl ShelfScroll {
         &self,
         ix: usize,
         title: String,
+        [back, on]: [AnyElement; 2],
         content: Div,
         cx: &mut Context<T>,
     ) -> Div {
         let scroll = self.clone();
         let id: gpui::ElementId = ("shelf", ix).into();
-        let arrow = |which: &'static str, glyph: &'static str, direction: f32| {
+        let arrow = |which: &'static str, face: AnyElement, direction: f32| {
             let scroll = scroll.clone();
             div()
                 .id((id.clone(), which))
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
+                .flex_none()
                 .cursor_pointer()
-                .hover(|s| s.bg(glass()))
-                .child(glyph)
+                .child(face)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     if scroll.page(direction) { cx.notify(); }
                 }))
@@ -95,8 +91,8 @@ impl ShelfScroll {
                     .font_weight(weight(FontWeight::SEMIBOLD, true))
                     .child(title),
             )
-            .child(arrow("back", "\u{2039}", 1.))
-            .child(arrow("on", "\u{203a}", -1.));
+            .child(arrow("back", back, 1.))
+            .child(arrow("on", on, -1.));
         let row = content
             .id(("shelf-row", ix))
             .overflow_hidden()
@@ -154,7 +150,13 @@ fn ui_shelf_routes_wheel_and_navigation() {
                 .overflow_y_scroll()
                 .restrict_scroll_to_axis()
                 .track_scroll(&self.1)
-                .child(self.0.row(0, "Shelf".into(), content, cx))
+                .child(self.0.row(
+                    0,
+                    "Shelf".into(),
+                    [(); 2].map(|_| div().size(px(28.)).into_any_element()),
+                    content,
+                    cx,
+                ))
                 .child(div().h(px(600.)))
         }
     }

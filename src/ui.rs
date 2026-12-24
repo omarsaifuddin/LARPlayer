@@ -5,7 +5,7 @@ use crate::config::{
     self, AeroStyle, NowPlayingTab, Settings, SidebarMode, Theme, XrbColour, XrbLook,
 };
 use crate::discord;
-use crate::icons::{self, Glyph};
+use crate::icons::{self, Control, Glyph};
 use crate::input::{self, InputEvent, TextInput};
 use crate::palette::{self, Scene};
 use crate::provider::{
@@ -3660,6 +3660,7 @@ impl Main {
         let about = div()
             .flex()
             .flex_col()
+            .flex_1()
             .gap_1()
             .min_w(px(0.))
             .child(match self.queue.origin() {
@@ -3743,7 +3744,16 @@ impl Main {
             .flex_col()
             .gap_5()
             .child(cover_box(cover, side))
-            .child(about)
+            // The heart ends the line under the cover, level with the song and artist.
+            .child(
+                div()
+                    .w(px(side.max(240.)))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(about)
+                    .child(self.heart("np-like", song.starred.is_some(), 30., cx)),
+            )
             .child(
                 canvas(
                     move |b, _, _| {
@@ -7530,7 +7540,7 @@ impl Main {
             slot.children(rows)
         });
         let content = div().flex().children(columns);
-        self.shelf_scrolls[0].row(0, "Quick picks".into(), content, cx)
+        self.shelf_scrolls[0].row(0, "Quick picks".into(), self.shelf_arrows(), content, cx)
     }
 
     fn deck_row(
@@ -7560,6 +7570,54 @@ impl Main {
             }))
     }
 
+    /// One of the theme's drawn controls, in its colour.
+    fn control(&self, kind: Control, side: f32) -> impl IntoElement + use<> {
+        let theme = self.settings.theme;
+        let tint = match theme {
+            Theme::Aero => gpui::hsla(self.aero_hue(), 1., 0.5, 1.),
+            // Where the accent is heading, not each step of its blend: every colour is drawn anew.
+            _ => self.backdrop.to.accent.into(),
+        };
+        canvas(
+            |_, _, _| {},
+            move |b, _, window, _| {
+                let pixels = (side * window.scale_factor()).round().max(1.) as u32;
+                icons::paint(b, kind.image(theme, pixels, tint), window);
+            },
+        )
+        .size(px(side))
+        .flex_none()
+    }
+
+    /// The faces of a shelf's back and on arrows: glass or steel buttons, or in album colours
+    /// a chevron like the sidebar's icons on the transport's plain disc.
+    fn shelf_arrows(&self) -> [AnyElement; 2] {
+        let plain = self.settings.theme == Theme::Album;
+        [Control::Back, Control::On].map(|kind| {
+            let face = div().size(px(28.)).flex().items_center().justify_center().rounded_full();
+            if plain {
+                face.bg(glass()).hover(|s| s.bg(glass_hover())).child(self.control(kind, 18.))
+            } else {
+                face.opacity(0.88).hover(|s| s.opacity(1.)).child(self.control(kind, 28.))
+            }
+            .into_any_element()
+        })
+    }
+
+    /// The playing song's heart, `side` across: likes it, or takes the like back.
+    fn heart(&self, id: &'static str, liked: bool, side: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex_none()
+            .cursor_pointer()
+            .opacity(0.9)
+            .hover(|s| s.opacity(1.))
+            .active(|s| s.opacity(0.7))
+            .child(self.control(if liked { Control::Hearted } else { Control::Heart }, side))
+            .tooltip(navigation::tip(if liked { "Remove from Liked songs" } else { "Save to Liked songs" }))
+            .on_click(cx.listener(|this, _, _, cx| this.star_current(cx)))
+    }
+
     /// A titled shelf whose cards scroll sideways, paged by its arrows.
     fn shelf_view(&mut self, ix: usize, width: f32, gap: f32, cx: &mut Context<Self>) -> Div {
         let shelf = &self.home_shelves()[ix];
@@ -7580,7 +7638,7 @@ impl Main {
         if visible.end < count {
             content = content.child(spacer(count - visible.end));
         }
-        self.shelf_scrolls[ix + 1].row(ix + 1, title, content, cx)
+        self.shelf_scrolls[ix + 1].row(ix + 1, title, self.shelf_arrows(), content, cx)
     }
 
     fn shelf_card(
@@ -8461,18 +8519,7 @@ impl Main {
                                     }),
                             )
                             .when_some(song.as_ref(), |d, song| {
-                                let liked = song.starred.is_some();
-                                d.child(
-                                    div()
-                                        .id("like-current")
-                                        .flex_none()
-                                        .text_lg()
-                                        .cursor_pointer()
-                                        .text_color(if liked { self.accent } else { dim() })
-                                        .hover(|s| s.text_color(self.accent))
-                                        .child(if liked { "♥" } else { "♡" })
-                                        .on_click(cx.listener(|this, _, _, cx| this.star_current(cx))),
-                                )
+                                d.child(self.heart("like-current", song.starred.is_some(), 22., cx))
                             })
                             .child(div().flex_none().text_color(dim()).child(time)),
                     )

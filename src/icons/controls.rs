@@ -1,0 +1,99 @@
+//! The hearts and the shelves' arrows, drawn in VectorCraft (`assets/icons`), a set for each
+//! theme: the sidebar's line work for album colours, coloured glass for Aero, polished steel
+//! for Ribbon.
+use super::{Key, cached, padded};
+use crate::config::Theme;
+use gpui::{Hsla, RenderImage, Rgba};
+use resvg::{tiny_skia, usvg};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Control {
+    Back,
+    On,
+    Heart,
+    /// The heart of something liked.
+    Hearted,
+}
+
+impl Control {
+    fn svg(self, theme: Theme) -> &'static str {
+        macro_rules! set {
+            ($name:literal) => {
+                match self {
+                    Self::Back | Self::On => include_str!(concat!("../../assets/icons/", $name, "-arrow.svg")),
+                    Self::Heart => include_str!(concat!("../../assets/icons/", $name, "-heart.svg")),
+                    Self::Hearted => include_str!(concat!("../../assets/icons/", $name, "-heart-on.svg")),
+                }
+            };
+        }
+        match theme {
+            Theme::Album => set!("album"),
+            Theme::Aero => set!("aero"),
+            Theme::Xrb => set!("ribbon"),
+        }
+    }
+
+    /// The icon `side` device pixels square. `tint` is the theme's colour: Aero's glass takes
+    /// its hue, as the sliders do, and a liked heart in album colours is all of it. Steel
+    /// stays steel.
+    pub fn image(self, theme: Theme, side: u32, tint: Hsla) -> Arc<RenderImage> {
+        // Only what changes the picture, so each is drawn once.
+        let colour = match (theme, self) {
+            (Theme::Aero, _) => [(tint.h * 360.).round() as u16, 0, 0],
+            (Theme::Album, Self::Hearted) => {
+                let c = Rgba::from(tint);
+                [c.r, c.g, c.b].map(|v| (v * 255.).round() as u16)
+            }
+            _ => [0; 3],
+        };
+        cached(Key::Control(self, theme, side, colour), || {
+            let tree = usvg::Tree::from_str(self.svg(theme), &usvg::Options::default()).expect("control SVG");
+            let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
+            let scale = side as f32 / 24.;
+            resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
+            padded(side, side, |x, y| {
+                let x = if self == Self::On { side - 1 - x } else { x };
+                let p = pixels.pixel(x, y).unwrap().demultiply();
+                let [r, g, b] = match (theme, self) {
+                    (Theme::Aero, _) => {
+                        let [r, g, b] = [p.red(), p.green(), p.blue()].map(|v| f32::from(v) / 255.);
+                        let hue = f32::from(colour[0]) / 360.;
+                        let c = Rgba::from(Hsla { h: hue, ..Hsla::from(Rgba { r, g, b, a: 1. }) });
+                        [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
+                    }
+                    (Theme::Album, Self::Hearted) => colour.map(|v| v as u8),
+                    _ => [p.red(), p.green(), p.blue()],
+                };
+                image::Rgba([b, g, r, p.alpha()])
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_take_their_themes_colour() {
+        // The average colour (RGB) of what's solid.
+        let look = |kind: Control, theme, hue: f32| {
+            let image = kind.image(theme, 48, gpui::hsla(hue, 0.8, 0.6, 1.));
+            let solid: Vec<_> = image.as_bytes(0).unwrap().chunks_exact(4).filter(|p| p[3] > 200).collect();
+            assert!(solid.len() > 100, "{kind:?} {theme:?}");
+            [2, 1, 0].map(|c| solid.iter().map(|p| u32::from(p[c])).sum::<u32>() / solid.len() as u32)
+        };
+        for theme in [Theme::Album, Theme::Aero, Theme::Xrb] {
+            for kind in [Control::Back, Control::On, Control::Heart, Control::Hearted] {
+                look(kind, theme, 0.);
+            }
+        }
+        for theme in [Theme::Album, Theme::Aero] {
+            let (red, green) = (look(Control::Hearted, theme, 0.), look(Control::Hearted, theme, 1. / 3.));
+            assert!(red[0] > red[1] + 30 && green[1] > green[0] + 30, "{theme:?} {red:?} {green:?}");
+        }
+        let [r, _, b] = look(Control::Hearted, Theme::Xrb, 0.);
+        assert!(r.abs_diff(b) < 12, "steel stays grey");
+    }
+}

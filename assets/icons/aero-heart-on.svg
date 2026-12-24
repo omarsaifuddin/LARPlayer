@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="linear-gradient-1" x1="12" y1="3" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000000" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-2" x1="12" y1="4" x2="12" y2="20.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0977ae"/>
+      <stop offset="0.5" stop-color="#069eea"/>
+      <stop offset="1" stop-color="#42bdfa"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-3" x1="12" y1="3" x2="12" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e2f1f8"/>
+      <stop offset="0.6" stop-color="#82c9ed"/>
+      <stop offset="1" stop-color="#bfe5f8"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-1" cx="12" cy="16.8" r="8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#c2ebff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#66ccff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-4" x1="12" y1="3.8" x2="12" y2="10.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+  <title>aero-heart-on</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M12 21.3 C10 19.3 2.5 14.2 2.5 9.3 C2.5 3.5 9 2.4 12 7.4 C15 2.4 21.5 3.5 21.5 9.3 C21.5 14.2 14 19.3 12 21.3 Z" fill="none" stroke="url(#linear-gradient-1)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 20.5 C10 18.5 2.5 13.4 2.5 8.5 C2.5 2.7 9 1.6 12 6.6 C15 1.6 21.5 2.7 21.5 8.5 C21.5 13.4 14 18.5 12 20.5 Z" fill="none" stroke="#08415e" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 20.5 C10 18.5 2.5 13.4 2.5 8.5 C2.5 2.7 9 1.6 12 6.6 C15 1.6 21.5 2.7 21.5 8.5 C21.5 13.4 14 18.5 12 20.5 Z" fill="url(#linear-gradient-2)" stroke="url(#linear-gradient-3)" stroke-width="0.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 20.5 C10 18.5 2.5 13.4 2.5 8.5 C2.5 2.7 9 1.6 12 6.6 C15 1.6 21.5 2.7 21.5 8.5 C21.5 13.4 14 18.5 12 20.5 Z" fill="url(#radial-gradient-1)"/>
+    <path d="M4.5 7.7 C4.5 4 9.3 3.2 11.3 7.5 C11.6 8.2 12.4 8.2 12.7 7.5 C14.7 3.2 19.5 4 19.5 7.7 C17.6 10 14.8 10.7 12 10.7 C9.2 10.7 6.4 10 4.5 7.7 Z" fill="url(#linear-gradient-4)"/>
+  </g>
+</svg>
