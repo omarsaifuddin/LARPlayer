@@ -224,7 +224,17 @@ pub(super) fn tip(
     move |_, cx| cx.new(|_| Tip(label.clone())).into()
 }
 
-pub(super) fn icon(nav: Nav, theme: Theme, side: f32) -> impl IntoElement {
+/// One of the main view's icons. Aero's bubbles go over it as they do over the heart: their
+/// film only, unbent.
+fn icon(nav: Nav, theme: Theme, side: f32) -> impl IntoElement {
+    div()
+        .relative()
+        .flex_none()
+        .child(plain_icon(nav, theme, side))
+        .when(theme == Theme::Aero, |d| d.child(mark(nav.picture(), false, true)))
+}
+
+pub(super) fn plain_icon(nav: Nav, theme: Theme, side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

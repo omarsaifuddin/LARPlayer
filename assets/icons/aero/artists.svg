@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M12.814 7.572 C12.814 9.899 10.927 11.786 8.6 11.786 C6.273 11.786 4.386 9.899 4.386 7.572 C4.386 5.245 6.273 3.358 8.6 3.358 C10.927 3.358 12.814 5.245 12.814 7.572 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <clipPath id="clip-path-2">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M8.6 10.12 C12.52 10.12 15.068 15.412 15.068 18.94 C15.068 21.488 12.128 22.076 8.6 22.076 C5.072 22.076 2.132 21.488 2.132 18.94 C2.132 15.412 4.68 10.12 8.6 10.12 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <clipPath id="clip-path-3">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M20.254 6.592 C20.254 8.444 18.752 9.946 16.9 9.946 C15.048 9.946 13.546 8.444 13.546 6.592 C13.546 4.74 15.048 3.238 16.9 3.238 C18.752 3.238 20.254 4.74 20.254 6.592 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <clipPath id="clip-path-4">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M16.9 8.62 C20.02 8.62 22.048 12.832 22.048 15.64 C22.048 17.668 19.708 18.136 16.9 18.136 C14.092 18.136 11.752 17.668 11.752 15.64 C11.752 12.832 13.78 8.62 16.9 8.62 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-1" x1="12" y1="2" x2="12" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#001428" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#001428" stop-opacity="0.5"/>
+    </linearGradient>
+    <clipPath id="clip-path-5">
+      <path d="M16.9 8.62 C20.02 8.62 22.048 12.832 22.048 15.64 C22.048 17.668 19.708 18.136 16.9 18.136 C14.092 18.136 11.752 17.668 11.752 15.64 C11.752 12.832 13.78 8.62 16.9 8.62 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-2" x1="11.752" y1="18.136" x2="22.048" y2="8.62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b8e7ff" stop-opacity="0.4"/>
+      <stop offset="0.5" stop-color="#9edbfa" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#b1e2fb" stop-opacity="0.26"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-3" x1="11.752" y1="18.136" x2="22.048" y2="8.62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#99ddff" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#77cdf8" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-4" x1="0" y1="8.62" x2="0" y2="14.33" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.132"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-1" cx="19.577" cy="16.613" r="3.707" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-5" x1="11.752" y1="8.62" x2="22.048" y2="18.136" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#dbf3ff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#c2ebff"/>
+    </linearGradient>
+    <clipPath id="clip-path-6">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M20.254 6.592 C20.254 8.444 18.752 9.946 16.9 9.946 C15.048 9.946 13.546 8.444 13.546 6.592 C13.546 4.74 15.048 3.238 16.9 3.238 C18.752 3.238 20.254 4.74 20.254 6.592 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <clipPath id="clip-path-7">
+      <path d="M20.254 6.592 C20.254 8.444 18.752 9.946 16.9 9.946 C15.048 9.946 13.546 8.444 13.546 6.592 C13.546 4.74 15.048 3.238 16.9 3.238 C18.752 3.238 20.254 4.74 20.254 6.592 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-6" x1="13.546" y1="9.946" x2="20.254" y2="3.238" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b8e7ff" stop-opacity="0.4"/>
+      <stop offset="0.5" stop-color="#9edbfa" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#b1e2fb" stop-opacity="0.26"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-7" x1="13.546" y1="9.946" x2="20.254" y2="3.238" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#99ddff" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#77cdf8" stop-opacity="0.38"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-2" cx="18.644" cy="8.873" r="2.415" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-8" x1="13.546" y1="3.238" x2="20.254" y2="9.946" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#dbf3ff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#c2ebff"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-9" x1="0" y1="3.573" x2="0" y2="6.592" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/>
+    </linearGradient>
+    <clipPath id="clip-path-8">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M8.6 10.12 C12.52 10.12 15.068 15.412 15.068 18.94 C15.068 21.488 12.128 22.076 8.6 22.076 C5.072 22.076 2.132 21.488 2.132 18.94 C2.132 15.412 4.68 10.12 8.6 10.12 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <clipPath id="clip-path-9">
+      <path d="M8.6 10.12 C12.52 10.12 15.068 15.412 15.068 18.94 C15.068 21.488 12.128 22.076 8.6 22.076 C5.072 22.076 2.132 21.488 2.132 18.94 C2.132 15.412 4.68 10.12 8.6 10.12 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-10" x1="2.132" y1="22.076" x2="15.068" y2="10.12" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7ad3ff" stop-opacity="0.72"/>
+      <stop offset="0.5" stop-color="#33bbff" stop-opacity="0.408"/>
+      <stop offset="1" stop-color="#0088ff" stop-opacity="0.576"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-11" x1="2.132" y1="22.076" x2="15.068" y2="10.12" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3dbeff" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#0064d6" stop-opacity="0.75"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-12" x1="0" y1="10.12" x2="0" y2="17.294" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.132"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-3" cx="11.963" cy="20.163" r="4.657" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-13" x1="2.132" y1="10.12" x2="15.068" y2="22.076" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#b8e7ff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#85d6ff"/>
+    </linearGradient>
+    <clipPath id="clip-path-10">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M12.814 7.572 C12.814 9.899 10.927 11.786 8.6 11.786 C6.273 11.786 4.386 9.899 4.386 7.572 C4.386 5.245 6.273 3.358 8.6 3.358 C10.927 3.358 12.814 5.245 12.814 7.572 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <clipPath id="clip-path-11">
+      <path d="M12.814 7.572 C12.814 9.899 10.927 11.786 8.6 11.786 C6.273 11.786 4.386 9.899 4.386 7.572 C4.386 5.245 6.273 3.358 8.6 3.358 C10.927 3.358 12.814 5.245 12.814 7.572 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-14" x1="4.386" y1="11.786" x2="12.814" y2="3.358" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7ad3ff" stop-opacity="0.72"/>
+      <stop offset="0.5" stop-color="#33bbff" stop-opacity="0.408"/>
+      <stop offset="1" stop-color="#0088ff" stop-opacity="0.576"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-15" x1="4.386" y1="11.786" x2="12.814" y2="3.358" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3dbeff" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#0064d6" stop-opacity="0.75"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-4" cx="10.791" cy="10.438" r="3.034" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-16" x1="4.386" y1="3.358" x2="12.814" y2="11.786" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#b8e7ff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#85d6ff"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-17" x1="0" y1="3.779" x2="0" y2="7.572" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+  <title>aero-artists</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <g clip-path="url(#clip-path-1)">
+      <g clip-path="url(#clip-path-2)">
+        <g clip-path="url(#clip-path-3)">
+          <g clip-path="url(#clip-path-4)">
+            <path d="M16.9 8.62 C20.02 8.62 22.048 12.832 22.048 15.64 C22.048 17.668 19.708 18.136 16.9 18.136 C14.092 18.136 11.752 17.668 11.752 15.64 C11.752 12.832 13.78 8.62 16.9 8.62 Z" fill="none" stroke="url(#linear-gradient-1)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+          <g clip-path="url(#clip-path-5)">
+            <path d="M16.9 8.62 C20.02 8.62 22.048 12.832 22.048 15.64 C22.048 17.668 19.708 18.136 16.9 18.136 C14.092 18.136 11.752 17.668 11.752 15.64 C11.752 12.832 13.78 8.62 16.9 8.62 Z" fill="url(#linear-gradient-2)" fill-rule="evenodd"/>
+            <path d="M16.9 8.62 C20.02 8.62 22.048 12.832 22.048 15.64 C22.048 17.668 19.708 18.136 16.9 18.136 C14.092 18.136 11.752 17.668 11.752 15.64 C11.752 12.832 13.78 8.62 16.9 8.62 Z" fill="none" stroke="url(#linear-gradient-3)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M10.752 7.62 L23.048 7.62 L23.048 11.76 C18.547 11.094 16.9 14.52 10.752 13.949 Z" fill="url(#linear-gradient-4)" fill-rule="evenodd"/>
+            <circle cx="19.577" cy="16.613" r="3.707" fill="url(#radial-gradient-1)" fill-rule="evenodd"/>
+          </g>
+          <path d="M16.9 8.62 C20.02 8.62 22.048 12.832 22.048 15.64 C22.048 17.668 19.708 18.136 16.9 18.136 C14.092 18.136 11.752 17.668 11.752 15.64 C11.752 12.832 13.78 8.62 16.9 8.62 Z" fill="none" stroke="url(#linear-gradient-5)" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+        <g clip-path="url(#clip-path-6)">
+          <circle cx="16.9" cy="6.592" r="3.354" fill="none" stroke="url(#linear-gradient-1)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+        <g clip-path="url(#clip-path-7)">
+          <circle cx="16.9" cy="6.592" r="3.354" fill="url(#linear-gradient-6)" fill-rule="evenodd"/>
+          <circle cx="16.9" cy="6.592" r="3.354" fill="none" stroke="url(#linear-gradient-7)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="18.644" cy="8.873" r="2.415" fill="url(#radial-gradient-2)" fill-rule="evenodd"/>
+        </g>
+        <circle cx="16.9" cy="6.592" r="3.354" fill="none" stroke="url(#linear-gradient-8)" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+        <ellipse cx="16.733" cy="5.083" rx="2.28" ry="1.408" fill="url(#linear-gradient-9)" fill-rule="evenodd"/>
+      </g>
+      <g clip-path="url(#clip-path-8)">
+        <path d="M8.6 10.12 C12.52 10.12 15.068 15.412 15.068 18.94 C15.068 21.488 12.128 22.076 8.6 22.076 C5.072 22.076 2.132 21.488 2.132 18.94 C2.132 15.412 4.68 10.12 8.6 10.12 Z" fill="none" stroke="url(#linear-gradient-1)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <g clip-path="url(#clip-path-9)">
+        <path d="M8.6 10.12 C12.52 10.12 15.068 15.412 15.068 18.94 C15.068 21.488 12.128 22.076 8.6 22.076 C5.072 22.076 2.132 21.488 2.132 18.94 C2.132 15.412 4.68 10.12 8.6 10.12 Z" fill="url(#linear-gradient-10)" fill-rule="evenodd"/>
+        <path d="M8.6 10.12 C12.52 10.12 15.068 15.412 15.068 18.94 C15.068 21.488 12.128 22.076 8.6 22.076 C5.072 22.076 2.132 21.488 2.132 18.94 C2.132 15.412 4.68 10.12 8.6 10.12 Z" fill="none" stroke="url(#linear-gradient-11)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M1.132 9.12 L16.068 9.12 L16.068 14.065 C10.67 13.229 8.6 17.533 1.132 16.815 Z" fill="url(#linear-gradient-12)" fill-rule="evenodd"/>
+        <circle cx="11.963" cy="20.163" r="4.657" fill="url(#radial-gradient-3)" fill-rule="evenodd"/>
+      </g>
+      <path d="M8.6 10.12 C12.52 10.12 15.068 15.412 15.068 18.94 C15.068 21.488 12.128 22.076 8.6 22.076 C5.072 22.076 2.132 21.488 2.132 18.94 C2.132 15.412 4.68 10.12 8.6 10.12 Z" fill="none" stroke="url(#linear-gradient-13)" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g clip-path="url(#clip-path-10)">
+      <circle cx="8.6" cy="7.572" r="4.214" fill="none" stroke="url(#linear-gradient-1)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g clip-path="url(#clip-path-11)">
+      <circle cx="8.6" cy="7.572" r="4.214" fill="url(#linear-gradient-14)" fill-rule="evenodd"/>
+      <circle cx="8.6" cy="7.572" r="4.214" fill="none" stroke="url(#linear-gradient-15)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="10.791" cy="10.438" r="3.034" fill="url(#radial-gradient-4)" fill-rule="evenodd"/>
+    </g>
+    <circle cx="8.6" cy="7.572" r="4.214" fill="none" stroke="url(#linear-gradient-16)" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+    <ellipse cx="8.389" cy="5.676" rx="2.866" ry="1.77" fill="url(#linear-gradient-17)" fill-rule="evenodd"/>
+  </g>
+</svg>

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M-6 -6 L30 -6 L30 30 L-6 30 Z M22.4 12 C22.4 17.744 17.744 22.4 12 22.4 C6.256 22.4 1.6 17.744 1.6 12 C1.6 6.256 6.256 1.6 12 1.6 C17.744 1.6 22.4 6.256 22.4 12 Z M14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-1" x1="12" y1="2" x2="12" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#001428" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#001428" stop-opacity="0.5"/>
+    </linearGradient>
+    <clipPath id="clip-path-2">
+      <path d="M22.4 12 C22.4 17.744 17.744 22.4 12 22.4 C6.256 22.4 1.6 17.744 1.6 12 C1.6 6.256 6.256 1.6 12 1.6 C17.744 1.6 22.4 6.256 22.4 12 Z M14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 Z" clip-rule="evenodd"/>
+    </clipPath>
+    <linearGradient id="linear-gradient-2" x1="1.6" y1="22.4" x2="22.4" y2="1.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7ad3ff" stop-opacity="0.6"/>
+      <stop offset="0.5" stop-color="#33bbff" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#0088ff" stop-opacity="0.48"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-3" x1="1.6" y1="22.4" x2="22.4" y2="1.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3dbeff" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#0064d6" stop-opacity="0.75"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-4" x1="1.6" y1="1.6" x2="22.4" y2="22.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#b8e7ff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#85d6ff"/>
+    </linearGradient>
+    <radialGradient id="radial-gradient-1" cx="12" cy="12" r="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.95"/>
+    </radialGradient>
+    <linearGradient id="linear-gradient-5" x1="9" y1="9" x2="15" y2="15" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#c2ebff" stop-opacity="0.7"/>
+    </linearGradient>
+  </defs>
+  <title>aero-albums</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <g clip-path="url(#clip-path-1)">
+      <path d="M22.4 12 C22.4 17.744 17.744 22.4 12 22.4 C6.256 22.4 1.6 17.744 1.6 12 C1.6 6.256 6.256 1.6 12 1.6 C17.744 1.6 22.4 6.256 22.4 12 Z M14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 Z" fill="none" stroke="url(#linear-gradient-1)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g clip-path="url(#clip-path-2)">
+      <path d="M22.4 12 C22.4 17.744 17.744 22.4 12 22.4 C6.256 22.4 1.6 17.744 1.6 12 C1.6 6.256 6.256 1.6 12 1.6 C17.744 1.6 22.4 6.256 22.4 12 Z M14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 Z" fill="url(#linear-gradient-2)" fill-rule="evenodd"/>
+      <path d="M22.4 12 C22.4 17.744 17.744 22.4 12 22.4 C6.256 22.4 1.6 17.744 1.6 12 C1.6 6.256 6.256 1.6 12 1.6 C17.744 1.6 22.4 6.256 22.4 12 Z M14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 Z" fill="none" stroke="url(#linear-gradient-3)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <path d="M22.4 12 C22.4 17.744 17.744 22.4 12 22.4 C6.256 22.4 1.6 17.744 1.6 12 C1.6 6.256 6.256 1.6 12 1.6 C17.744 1.6 22.4 6.256 22.4 12 Z M14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 Z" fill="none" stroke="url(#linear-gradient-4)" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+    <polygon points="13.564,2.123 16.695,3.171 19.314,5.18 15.584,8.658 14.3,7.674 12.767,7.16" fill="url(#radial-gradient-1)" fill-rule="evenodd"/>
+    <polygon points="10.436,21.877 7.305,20.829 4.686,18.82 8.416,15.342 9.7,16.326 11.233,16.84" fill="url(#radial-gradient-1)" fill-rule="evenodd"/>
+    <path d="M16.5 12 C16.5 14.485 14.485 16.5 12 16.5 C9.515 16.5 7.5 14.485 7.5 12 C7.5 9.515 9.515 7.5 12 7.5 C14.485 7.5 16.5 9.515 16.5 12 Z M14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 Z" fill="url(#linear-gradient-5)" fill-rule="evenodd"/>
+  </g>
+</svg>

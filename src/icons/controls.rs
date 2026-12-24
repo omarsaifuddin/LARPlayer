@@ -1,14 +1,11 @@
 //! The hearts and the shelves' arrows, drawn in VectorCraft (`assets/icons`), a set for each
 //! theme: the sidebar's line work for album colours, coloured glass for Aero, solid shapes
 //! for Ribbon. Shuffle and repeat are album colours' only: the other two themes have `Glyph`s.
-use super::{Key, cached, flat_ribbon, padded, ribbon_svg};
+use super::{Key, cached, flat_ribbon, padded, ribbon_svg, turned};
 use crate::config::Theme;
 use gpui::{Hsla, Image, ImageFormat, RenderImage, Rgba};
 use resvg::{tiny_skia, usvg};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
-
-/// The hue (degrees) Aero's set is drawn in.
-const DRAWN_HUE: f32 = 200.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
@@ -107,14 +104,7 @@ impl Control {
             let x = if self == Self::On { side - 1 - x } else { x };
             let p = pixels.pixel(x, y).unwrap().demultiply();
             let [r, g, b] = match (theme, self) {
-                (Theme::Aero, _) => {
-                    let [r, g, b] = [p.red(), p.green(), p.blue()].map(|v| f32::from(v) / 255.);
-                    let drawn = Hsla::from(Rgba { r, g, b, a: 1. });
-                    // Turned, not replaced: the glass deepens in hue toward its edge.
-                    let h = (drawn.h + (f32::from(colour[0]) - DRAWN_HUE) / 360.).rem_euclid(1.);
-                    let c = Rgba::from(Hsla { h, ..drawn });
-                    [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
-                }
+                (Theme::Aero, _) => turned([p.red(), p.green(), p.blue()], colour[0]),
                 (Theme::Album, _) if self.one_colour() => colour.map(|v| v as u8),
                 _ => [p.red(), p.green(), p.blue()],
             };

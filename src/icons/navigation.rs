@@ -1,11 +1,15 @@
-//! Shared 24-point navigation paths laid out in VectorCraft, and Ribbon's own set of solid
-//! shapes (`assets/icons/ribbon`). Rasterize once per size and theme, independent of
+//! Album colours' 24-point navigation paths laid out in VectorCraft, Aero's set of tinted glass
+//! (`assets/icons/aero`) and Ribbon's of solid shapes (`assets/icons/ribbon`). Rasterize once per size and theme, independent of
 //! the continuously changing backdrop colour.
-use super::{Key, cached, flat_ribbon, padded, ribbon_svg};
+use super::{AERO_HUE, Key, cached, flat_ribbon, padded, ribbon_svg, turned};
 use crate::config::Theme;
-use gpui::RenderImage;
+use gpui::{Image, ImageFormat, RenderImage};
 use resvg::{tiny_skia, usvg};
-use std::sync::Arc;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{Arc, atomic::Ordering},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Nav {
@@ -83,11 +87,15 @@ impl Nav {
         }
     }
 
-    /// Ribbon's: a solid shape with its details cut out, not line work.
-    fn ribbon(self) -> &'static str {
+    /// The two drawn sets: Aero's glass, and Ribbon's solid shapes with their details cut out.
+    fn drawn(self, aero: bool) -> &'static str {
         macro_rules! svg {
             ($name:literal) => {
-                include_str!(concat!("../../assets/icons/ribbon/", $name, ".svg"))
+                if aero {
+                    include_str!(concat!("../../assets/icons/aero/", $name, ".svg"))
+                } else {
+                    include_str!(concat!("../../assets/icons/ribbon/", $name, ".svg"))
+                }
             };
         }
         match self {
@@ -115,44 +123,57 @@ impl Nav {
         }
     }
 
+    /// The icon `side` device pixels square. Aero's takes the hue of `AERO_HUE`.
     pub fn image(self, theme: Theme, side: u32) -> Arc<RenderImage> {
-        let flat = theme == Theme::Xrb && flat_ribbon();
-        cached(Key::Navigation(self, theme, side, flat), || {
-            let path = self.path();
-            let (stroke, width, rim) = match theme {
-                Theme::Aero => (
-                    "url(#glass)",
-                    1.95,
-                    format!(r##"<path stroke="#2396d3" stroke-width="3.6" d="{path}"/>"##),
-                ),
-                _ => ("#e5e4f1", 1.85, String::new()),
-            };
-            let lines = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-                <defs>
-                    <linearGradient id="glass" x2="0" y2="1">
-                        <stop stop-color="#fff"/><stop offset=".55" stop-color="#dcffff"/>
-                        <stop offset="1" stop-color="#70deff"/>
-                    </linearGradient>
-                </defs>
-                <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-                    {rim}<path stroke="{stroke}" stroke-width="{width}" d="{path}"/>
-                </g></svg>"##
-            );
-            let svg = if theme == Theme::Xrb { ribbon_svg(self.ribbon(), flat) } else { lines };
-            let tree =
-                usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("navigation SVG");
-            let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
-            let scale = side as f32 / 24.;
-            resvg::render(
-                &tree,
-                tiny_skia::Transform::from_scale(scale, scale),
-                &mut pixels.as_mut(),
-            );
+        let look = match theme {
+            // In steps too small to see, so every album doesn't leave a set of its own behind.
+            Theme::Aero => AERO_HUE.load(Ordering::Relaxed) / 4 * 4,
+            Theme::Xrb => flat_ribbon() as u16,
+            Theme::Album => 0,
+        };
+        cached(Key::Navigation(self, theme, side, look), || {
+            let pixels = self.pixels(theme, side, look);
             padded(side, side, |x, y| {
-                let p = pixels.pixel(x, y).unwrap().demultiply();
-                image::Rgba([p.blue(), p.green(), p.red(), p.alpha()])
+                let [r, g, b, a] = pixels.get_pixel(x, y).0;
+                image::Rgba([b, g, r, a])
             })
+        })
+    }
+
+    /// Aero's icon as a picture, whose shape the bubbles' film goes over.
+    pub fn picture(self) -> Arc<Image> {
+        thread_local!(static PICTURES: RefCell<HashMap<Nav, Arc<Image>>> = RefCell::default());
+        PICTURES.with_borrow_mut(|pictures| {
+            pictures
+                .entry(self)
+                .or_insert_with(|| {
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    self.pixels(Theme::Aero, 40, 0).write_to(&mut png, image::ImageFormat::Png).expect("PNG in memory");
+                    Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner()))
+                })
+                .clone()
+        })
+    }
+
+    fn pixels(self, theme: Theme, side: u32, look: u16) -> image::RgbaImage {
+        let svg = match theme {
+            Theme::Aero => self.drawn(true).into(),
+            Theme::Xrb => ribbon_svg(self.drawn(false), look == 1),
+            Theme::Album => format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+                <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="#e5e4f1" stroke-width="1.85" d="{}"/></svg>"##,
+                self.path()
+            ),
+        };
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("navigation SVG");
+        let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
+        let scale = side as f32 / 24.;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
+        image::RgbaImage::from_fn(side, side, |x, y| {
+            let p = pixels.pixel(x, y).unwrap().demultiply();
+            let rgb = [p.red(), p.green(), p.blue()];
+            let [r, g, b] = if theme == Theme::Aero { turned(rgb, look) } else { rgb };
+            image::Rgba([r, g, b, p.alpha()])
         })
     }
 }
@@ -197,6 +218,12 @@ mod tests {
                     "{icon:?} {theme:?}"
                 );
             }
+            let solid = |hue| -> [u32; 3] {
+                let pixels = icon.pixels(Theme::Aero, 40, hue);
+                [0, 1, 2].map(|c| pixels.pixels().filter(|p| p.0[3] > 96).map(|p| u32::from(p.0[c])).sum())
+            };
+            let (red, green) = (solid(0), solid(120));
+            assert!(red[0] > red[1] && green[1] > green[0], "{icon:?} takes the theme's hue");
         }
     }
 }

@@ -210,7 +210,7 @@ pub fn paint(at: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
 
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
-    Navigation(Nav, crate::config::Theme, u32, bool),
+    Navigation(Nav, crate::config::Theme, u32, u16),
     Control(Control, crate::config::Theme, u32, [u16; 3]),
     Glyph(Glyph, u32, [u8; 4]),
     Xrb(Glyph, u32),
@@ -245,6 +245,22 @@ pub fn glyph(kind: Glyph, side: u32, color: Rgba) -> Arc<RenderImage> {
             bgra([mix(color.r), mix(color.g), mix(color.b)], a)
         })
     })
+}
+
+/// The hue (degrees) Aero's drawn sets are drawn in.
+const DRAWN_HUE: f32 = 200.;
+
+/// The hue Aero's navigation icons take, its sliders' own.
+pub static AERO_HUE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(DRAWN_HUE as u16);
+
+/// A colour of Aero's drawn sets (RGB) in a theme of `hue`. Turned, not replaced: the glass
+/// deepens in hue toward its edge.
+fn turned(rgb: [u8; 3], hue: u16) -> [u8; 3] {
+    let [r, g, b] = rgb.map(|v| f32::from(v) / 255.);
+    let drawn = gpui::Hsla::from(Rgba { r, g, b, a: 1. });
+    let h = (drawn.h + (f32::from(hue) - DRAWN_HUE) / 360.).rem_euclid(1.);
+    let c = Rgba::from(gpui::Hsla { h, ..drawn });
+    [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
 }
 
 /// Ribbon's icons in flat white, not the player buttons' greys (`XrbLook::flat_icons`).

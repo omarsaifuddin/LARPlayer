@@ -9201,6 +9201,9 @@ impl Render for Main {
         }
         AERO.store(self.settings.theme == Theme::Aero, Ordering::Relaxed);
         icons::FLAT_RIBBON.store(self.settings.xrb.flat_icons, Ordering::Relaxed);
+        if aero() {
+            icons::AERO_HUE.store((self.aero_hue() * 360.).round() as u16, Ordering::Relaxed);
+        }
         DEFAULT_FONT_ON.store(self.settings.font == DEFAULT_FONT, Ordering::Relaxed);
         COVERS.with_borrow_mut(Vec::clear);
         SETTINGS_PANE.set(None);
@@ -11094,7 +11097,7 @@ fn title_bar(window: &Window, smoke: bool, main: Entity<Main>, cx: &App) -> impl
                 .text_color(dim())
                 .cursor_pointer()
                 .hover(|s| s.bg(glass()).text_color(text()))
-                .child(navigation::icon(toggle, settings.theme, 17.))
+                .child(navigation::plain_icon(toggle, settings.theme, 17.))
                 .tooltip(navigation::tip(if expanded { "Collapse sidebar" } else { "Expand sidebar" }))
                 .on_click(move |_, _, cx| main.update(cx, |main, cx| main.toggle_sidebar(cx))),
         )
