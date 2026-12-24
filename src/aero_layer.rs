@@ -26,7 +26,7 @@ use windows::Win32::{
 use windows::core::Interface;
 
 const SHADER: &str = r#"
-cbuffer Quad : register(b0) { float4 rect; float4 uv; float4 opacity; };
+cbuffer Quad : register(b0) { float4 rect; float4 uv; float4 opacity; float4 circle; };
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD; };
 V vertex(uint id : SV_VertexID) {
     float2 t = float2(id & 1, id >> 1);
@@ -40,6 +40,8 @@ SamplerState linearSampler : register(s0);
 float4 pixel(V v) : SV_Target {
     float4 c = tex.Sample(linearSampler, v.uv);
     c.a *= opacity.x;
+    // Inside a round picture only, its edge as smooth as the picture's own.
+    if (circle.z > 0) c.a *= saturate(circle.z - distance(v.pos.xy, circle.xy) + 0.5);
     return c;
 }
 "#;
@@ -62,6 +64,8 @@ pub struct Quad<'a> {
     pub rect: [f32; 4],
     pub opacity: f32,
     pub clip: Option<[f32; 4]>,
+    /// And inside this circle (logical centre x, y and radius), if any.
+    pub circle: Option<[f32; 3]>,
 }
 
 struct Chain {
@@ -157,7 +161,7 @@ impl Layers {
             let mut constants = None;
             device.CreateBuffer(
                 &D3D11_BUFFER_DESC {
-                    ByteWidth: 48,
+                    ByteWidth: 64,
                     Usage: D3D11_USAGE_DYNAMIC,
                     BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
                     CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
@@ -355,7 +359,7 @@ impl Layers {
                 bottom: clip[3].ceil().min(h) as i32,
             };
             if scissor.right > scissor.left && scissor.bottom > scissor.top {
-                draws.push((srv, ndc, q.opacity, scissor));
+                draws.push((srv, ndc, q.opacity, scissor, q.circle.map_or([0.; 4], |[x, y, r]| [x * scale, y * scale, r * scale, 0.])));
             }
         }
         let c: &ID3D11DeviceContext = &self.context;
@@ -376,11 +380,12 @@ impl Layers {
             c.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
             c.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            for (srv, ndc, opacity, scissor) in &draws {
+            for (srv, ndc, opacity, scissor, circle) in &draws {
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
                 c.Map(&self.constants, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
-                let data: [f32; 12] = [ndc[0], ndc[1], ndc[2], ndc[3], 0., 0., 1., 1., *opacity, 0., 0., 0.];
-                std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData as *mut f32, 12);
+                let [cx, cy, r, _] = *circle;
+                let data: [f32; 16] = [ndc[0], ndc[1], ndc[2], ndc[3], 0., 0., 1., 1., *opacity, 0., 0., 0., cx, cy, r, 0.];
+                std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData as *mut f32, 16);
                 c.Unmap(&self.constants, 0);
                 c.RSSetScissorRects(Some(&[*scissor]));
                 c.PSSetShaderResources(0, Some(&[Some(srv.clone())]));

@@ -254,7 +254,7 @@ fn glass_over_covers(
 ) -> (
     Vec<aero::Bubble>,
     Vec<Option<aero::Lens>>,
-    Vec<Vec<Bounds<Pixels>>>,
+    Vec<Vec<ShownCover>>,
 ) {
     let all = COVERS.with_borrow(Clone::clone);
     let rect = |b: &Bounds<Pixels>| {
@@ -273,16 +273,16 @@ fn glass_over_covers(
     };
     let fitted: Vec<_> = all
         .iter()
-        .map(|c| (c, rect(&c.shown), cover_pixels(&c.image)))
+        .map(|c| (c, rect(&c.shown), cover_pixels(&c.image, c.round)))
         .collect();
     let mut near = Vec::new();
     let mut behind = Vec::new();
     let mut covers_touched = Vec::new();
     for b in bubbles {
-        let touched: Vec<Bounds<Pixels>> = fitted
+        let touched: Vec<ShownCover> = fitted
             .iter()
             .filter(|(_, r, _)| touching(b, *r, 0.))
-            .map(|(c, _, _)| c.shown)
+            .map(|(c, _, _)| (*c).clone())
             .collect();
         if touched.is_empty() {
             continue;
@@ -382,6 +382,7 @@ impl AeroParts {
             rect: [b.x - b.r, b.y - b.r, 2. * b.r, 2. * b.r],
             opacity: 1.,
             clip,
+            circle: None,
         };
         // The layers present themselves, outside GPUI's frame: each lens's glass is drawn
         // on GPUI's device now, in order, so later glass sees earlier glass drawn.
@@ -406,6 +407,7 @@ impl AeroParts {
                 rect: *rect,
                 opacity: 1.,
                 clip,
+                circle: None,
             })
         }
         // As GPUI draws it: the wallpaper (the one it's fading in over, then it), then each
@@ -422,6 +424,7 @@ impl AeroParts {
                 rect: full,
                 opacity: 1.,
                 clip: None,
+                circle: None,
             });
         }
         let t = fade.as_ref().map_or(1., |(_, t)| *t);
@@ -434,6 +437,7 @@ impl AeroParts {
             rect: full,
             opacity: t,
             clip: None,
+            circle: None,
         });
         let bubbles = self.bubbles.borrow();
         let clip = |b: Bounds<Pixels>| {
@@ -447,7 +451,9 @@ impl AeroParts {
         if self.soap {
             let mut clips = Vec::new();
             if over {
-                COVERS.with_borrow(|covers| clips.extend(covers.iter().map(|c| clip(c.shown))));
+                COVERS.with_borrow(|covers| {
+                    clips.extend(covers.iter().flat_map(ShownCover::clips).map(clip))
+                });
                 clips.extend(SETTINGS_PANE.get().map(clip));
             }
             return layers.present_soap(&wall, &under, fade.is_some(), &bubbles, &clips, scale, MAIN_SMOKE);
@@ -475,8 +481,14 @@ impl AeroParts {
         let drawn_covers = drawn(&cover_lenses);
         for ((b, lens), covers) in near.iter().zip(&drawn_covers).zip(&touched) {
             for cover in covers {
-                over.extend(glass(lens, clip(*cover)));
-                over.push(film(b, MAIN_SMOKE, clip(*cover)));
+                let circle = cover.round.then(|| {
+                    // A pixel past the picture's soft edge: cut at the edge itself, the two
+                    // blends leave a hairline of the picture round the bubble's view of it.
+                    let centre = cover.full.center();
+                    [f32::from(centre.x), f32::from(centre.y), f32::from(cover.full.size.width) / 2. + 1. / scale]
+                });
+                over.extend(glass(lens, clip(cover.shown)).map(|q| Quad { circle, ..q }));
+                over.push(Quad { circle, ..film(b, MAIN_SMOKE, clip(cover.shown)) });
             }
         }
         if let Some(pane) = SETTINGS_PANE.get() {
@@ -519,6 +531,48 @@ struct ShownCover {
     shown: Bounds<Pixels>,
     full: Bounds<Pixels>,
     image: Arc<Image>,
+    /// An artist's picture, a circle.
+    round: bool,
+}
+
+impl ShownCover {
+    /// Where bubbles go over this cover, for what can only clip to rectangles: what shows of
+    /// it, or a circle's rows.
+    fn clips(&self) -> Vec<Bounds<Pixels>> {
+        if !self.round {
+            return vec![self.shown];
+        }
+        let r = f32::from(self.full.size.width) / 2.;
+        (0..(2. * r).ceil() as usize)
+            .filter_map(|row| {
+                let y = row as f32 + 0.5 - r;
+                let half = (r * r - y * y).max(0.).sqrt();
+                let strip = Bounds::new(
+                    point(self.full.origin.x + px(r - half), self.full.origin.y + px(row as f32)),
+                    size(px(2. * half), px(1.)),
+                )
+                .intersect(&self.shown);
+                (strip.size.width > px(0.) && strip.size.height > px(0.)).then_some(strip)
+            })
+            .collect()
+    }
+}
+
+/// Notes where a picture is painted, for the bubbles to pass over it.
+fn mark_cover(image: Arc<Image>, round: bool) -> impl IntoElement {
+    canvas(
+        move |full, window, _| {
+            let shown = window.content_mask().bounds.intersect(&full);
+            if shown.size.width > px(0.) && shown.size.height > px(0.) {
+                COVERS.with_borrow_mut(|covers| {
+                    covers.push(ShownCover { shown, full, image, round })
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 // Keep decoded derivatives separate from compressed GPUI images. Evict the
@@ -564,15 +618,30 @@ fn swap_red_blue(pixels: &mut image::RgbaImage) {
     }
 }
 
-fn cover_pixels(image: &Image) -> Option<Arc<image::RgbaImage>> {
+/// Clears what a round frame doesn't show of its picture: it shows the circle in the
+/// middle square.
+fn clear_outside_circle(pixels: &mut image::RgbaImage) {
+    let (cx, cy) = (pixels.width() as f32 / 2., pixels.height() as f32 / 2.);
+    let r = cx.min(cy);
+    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+        let inside = r - (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) + 0.5;
+        pixel.0[3] = (f32::from(pixel.0[3]) * inside.clamp(0., 1.)) as u8;
+    }
+}
+
+fn cover_pixels(image: &Image, round: bool) -> Option<Arc<image::RgbaImage>> {
     COVER_PIXELS.with_borrow_mut(|cache| {
-        if let Some(pixels) = cache.get(image.id) {
+        let key = image.id ^ u64::from(round);
+        if let Some(pixels) = cache.get(key) {
             return Some(pixels);
         }
         let mut pixels = image::load_from_memory(&image.bytes).ok()?.into_rgba8();
         swap_red_blue(&mut pixels);
+        if round {
+            clear_outside_circle(&mut pixels);
+        }
         let pixels = Arc::new(pixels);
-        cache.insert(image.id, pixels.clone());
+        cache.insert(key, pixels.clone());
         Some(pixels)
     })
 }
@@ -10623,23 +10692,24 @@ impl Render for Shell {
                                         if near.is_empty() {
                                             continue;
                                         }
-                                        window.with_content_mask(
-                                            Some(gpui::ContentMask {
-                                                bounds: cover.shown,
-                                            }),
-                                            |window| {
-                                                if bend_covers {
-                                                    aero::paint_glass(&near, bounds.origin, window);
-                                                }
-                                                aero::paint_bubbles(
-                                                    &near,
-                                                    &[],
-                                                    MAIN_SMOKE,
-                                                    bounds.origin,
-                                                    window,
-                                                );
-                                            },
-                                        );
+                                        for clip in cover.clips() {
+                                            window.with_content_mask(
+                                                Some(gpui::ContentMask { bounds: clip }),
+                                                |window| {
+                                                    // Glass per row of a circle would be far too many panes.
+                                                    if bend_covers && !cover.round {
+                                                        aero::paint_glass(&near, bounds.origin, window);
+                                                    }
+                                                    aero::paint_bubbles(
+                                                        &near,
+                                                        &[],
+                                                        MAIN_SMOKE,
+                                                        bounds.origin,
+                                                        window,
+                                                    );
+                                                },
+                                            );
+                                        }
                                     }
                                 });
                                 return;
@@ -10668,7 +10738,7 @@ impl Render for Shell {
                                     continue;
                                 }
                                 let fit = bend_covers
-                                    .then(|| cover_pixels(&cover.image))
+                                    .then(|| cover_pixels(&cover.image, cover.round))
                                     .flatten()
                                     .map(|pixels| {
                                         let (s, offset) = cover_transform(
@@ -10694,9 +10764,9 @@ impl Render for Shell {
                                 for ((b, lens), touched) in
                                     near.iter().zip(&lenses).zip(&covers_touched)
                                 {
-                                    for shown in touched {
+                                    for shown in touched.iter().flat_map(ShownCover::clips) {
                                         window.with_content_mask(
-                                            Some(gpui::ContentMask { bounds: *shown }),
+                                            Some(gpui::ContentMask { bounds: shown }),
                                             |window| {
                                                 aero::paint_bubbles(
                                                     std::slice::from_ref(b),
@@ -10745,20 +10815,20 @@ impl Render for Shell {
                                         })
                                         .unwrap_or_default(),
                                 };
-                                window.with_content_mask(
-                                    Some(gpui::ContentMask {
-                                        bounds: cover.shown,
-                                    }),
-                                    |window| {
-                                        aero::paint_bubbles(
-                                            near,
-                                            &lenses,
-                                            MAIN_SMOKE,
-                                            bounds.origin,
-                                            window,
-                                        )
-                                    },
-                                );
+                                for clip in cover.clips() {
+                                    window.with_content_mask(
+                                        Some(gpui::ContentMask { bounds: clip }),
+                                        |window| {
+                                            aero::paint_bubbles(
+                                                near,
+                                                &lenses,
+                                                MAIN_SMOKE,
+                                                bounds.origin,
+                                                window,
+                                            )
+                                        },
+                                    );
+                                }
                                 fresh.extend(lenses);
                             }
                             let old = cover_lenses.replace(fresh);
@@ -10808,7 +10878,7 @@ impl Render for Shell {
                                 let mut films = films.borrow_mut();
                                 COVERS.with_borrow(|covers| {
                                     films.set_clips(
-                                        covers.iter().map(|c| c.shown).chain(SETTINGS_PANE.get()),
+                                        covers.iter().flat_map(ShownCover::clips).chain(SETTINGS_PANE.get()),
                                     );
                                 });
                                 films.update(&bubbles.borrow(), window.scale_factor(), MAIN_SMOKE);
@@ -11303,7 +11373,9 @@ fn shelf_cover(image: Option<Arc<Image>>, side: f32, round: bool) -> Div {
     }
     let frame = div().size(px(side)).flex_none().rounded_full().bg(glass());
     match image {
-        Some(image) => frame.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover)),
+        Some(image) => frame
+            .when(aero(), |d| d.relative().child(mark_cover(image.clone(), true)))
+            .child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover)),
         None => frame,
     }
 }
@@ -11316,21 +11388,7 @@ fn cover_box(image: Option<Arc<Image>>, side: f32) -> Div {
         .overflow_hidden()
         .bg(glass())
         .when_some(image.clone().filter(|_| aero()), |d, image| {
-            d.relative().child(
-                canvas(
-                    move |full, window, _| {
-                        let shown = window.content_mask().bounds.intersect(&full);
-                        if shown.size.width > px(0.) && shown.size.height > px(0.) {
-                            COVERS.with_borrow_mut(|covers| {
-                                covers.push(ShownCover { shown, full, image })
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            d.relative().child(mark_cover(image, false))
         });
     match image {
         Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Cover)),
@@ -11930,4 +11988,30 @@ fn render_benchmark() {
     assert!(std::env::var_os("LARPLAYER_CONFIG_DIR").is_some());
     assert!(std::env::var_os("LARPLAYER_RENDER_BENCH").is_some());
     run();
+}
+
+#[cfg(test)]
+mod round_cover_tests {
+    use super::*;
+
+    #[test]
+    fn bubbles_over_a_round_picture_stay_in_its_circle_and_what_shows() {
+        let square = |y, h| Bounds::new(point(px(10.), px(y)), size(px(100.), px(h)));
+        // Half scrolled away: only the lower half shows.
+        let cover = ShownCover {
+            shown: square(50., 50.),
+            full: square(0., 100.),
+            image: Arc::new(Image::from_bytes(gpui::ImageFormat::Png, Vec::new())),
+            round: true,
+        };
+        let rows = cover.clips();
+        assert_eq!(rows.len(), 50);
+        for row in &rows {
+            let (x, y) = (f32::from(row.origin.x) - 60., f32::from(row.origin.y) + 0.5 - 50.);
+            assert!(y > 0. && x.hypot(y) <= 50.01, "a row starts on the circle, not the square's corner");
+        }
+        let mut pixels = image::RgbaImage::from_pixel(40, 20, image::Rgba([9, 9, 9, 255]));
+        clear_outside_circle(&mut pixels);
+        assert_eq!([pixels.get_pixel(20, 10).0[3], pixels.get_pixel(10, 0).0[3], pixels.get_pixel(0, 10).0[3]], [255, 0, 0]);
+    }
 }
