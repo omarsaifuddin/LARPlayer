@@ -6,7 +6,7 @@
   UpgradeCode never changes: every version replaces the one installed before it.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="LARPlayer" Manufacturer="LARPlayer" Version="$(Version)"
+  <Package Name="LARPlayer" Manufacturer="Omar Saifuddin" Version="$(Version)"
            UpgradeCode="7C2F8D5C-C1AA-454B-88C6-FD37A4478BE8" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of LARPlayer is already installed." />
     <MediaTemplate EmbedCab="yes" />
