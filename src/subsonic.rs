@@ -109,6 +109,7 @@ pub enum AlbumList {
 
 #[derive(Default)]
 pub struct Found {
+    pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
     pub songs: Vec<Song>,
 }
@@ -228,12 +229,13 @@ impl Client {
             "search3",
             &[
                 ("query", query),
-                ("artistCount", "0"),
+                ("artistCount", "20"),
                 ("albumCount", "60"),
                 ("songCount", "100"),
             ],
         )?;
         Ok(Found {
+            artists: list(&r["searchResult3"]["artist"])?,
             albums: list(&r["searchResult3"]["album"])?,
             songs: list(&r["searchResult3"]["song"])?,
         })
@@ -243,6 +245,7 @@ impl Client {
     pub fn starred(&self) -> Result<Found> {
         let r = self.get("getStarred2", &[])?;
         Ok(Found {
+            artists: Vec::new(),
             albums: list(&r["starred2"]["album"])?,
             songs: list(&r["starred2"]["song"])?,
         })
@@ -867,6 +870,11 @@ fn neutral_genre(genre: Genre, source: &SourceId) -> NeutralGenre {
 
 fn neutral_results(found: Found, source: &SourceId) -> SearchResults {
     SearchResults {
+        artists: found
+            .artists
+            .into_iter()
+            .map(|artist| neutral_artist(artist, source))
+            .collect(),
         albums: found
             .albums
             .into_iter()

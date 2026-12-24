@@ -121,6 +121,14 @@ pub struct Artist {
     pub singles: Vec<Album>,
 }
 
+/// An artist as a search lists them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArtistHit {
+    pub browse_id: String,
+    pub name: String,
+    pub thumbnails: Vec<Thumbnail>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Profile {
     pub name: String,

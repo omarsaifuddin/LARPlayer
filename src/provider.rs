@@ -316,6 +316,7 @@ pub enum RadioSeed {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchResults {
+    pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
     pub tracks: Vec<Track>,
 }

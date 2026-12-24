@@ -954,9 +954,10 @@ impl Provider for TidalProvider {
     }
 
     fn artist_albums(&self, id: &ArtistId) -> Result<Vec<NeutralAlbum>> {
-        let rows = self
-            .client
-            .all(&format!("/artists/{}/albums", id.id), PAGE, &[])?;
+        let path = format!("/artists/{}/albums", id.id);
+        let mut rows = self.client.all(&path, PAGE, &[])?;
+        // Tidal lists EPs and singles apart from albums.
+        rows.extend(self.client.all(&path, PAGE, &[("filter", "EPSANDSINGLES")])?);
         Ok(rows.iter().filter_map(|row| album(row, &self.id)).collect())
     }
 
@@ -996,7 +997,18 @@ impl Provider for TidalProvider {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(SearchResults { albums, tracks })
+        let artists = value
+            .get("artists")
+            .and_then(|section| section.get("items"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| artist(item, &self.id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(SearchResults { artists, albums, tracks })
     }
 
     fn starred(&self) -> Result<SearchResults> {
@@ -1011,6 +1023,7 @@ impl Provider for TidalProvider {
             .filter_map(|row| track(row, &self.id, None))
             .collect();
         Ok(SearchResults {
+            artists: Vec::new(),
             // Saved albums have their own library page.
             albums: Vec::new(),
             tracks,

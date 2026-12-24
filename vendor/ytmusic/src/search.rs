@@ -3,7 +3,7 @@ use serde_json::json;
 
 use crate::client::YtMusic;
 use crate::context::Client;
-use crate::models::{Album, Playlist, Track};
+use crate::models::{Album, ArtistHit, Playlist, Track};
 use crate::nav::Nav as _;
 use crate::parse;
 
@@ -58,6 +58,22 @@ impl YtMusic {
             }
         }
         Ok(tracks)
+    }
+
+    pub async fn search_artists_with(&self, query: &str, use_auth: bool) -> Result<Vec<ArtistHit>> {
+        let response = self
+            .execute_with(
+                "search",
+                Client::Music,
+                json!({ "query": query, "params": ARTISTS }),
+                use_auth,
+            )
+            .await?;
+        Ok(parse::find_renderers(&response, "musicShelfRenderer")
+            .into_iter()
+            .flat_map(|shelf| shelf.items(&["contents"]))
+            .filter_map(parse::list_item_artist)
+            .collect())
     }
 
     pub async fn search_albums(&self, query: &str) -> Result<Vec<Album>> {

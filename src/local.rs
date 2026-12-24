@@ -321,6 +321,8 @@ impl Provider for LocalProvider {
         let query = query.trim().to_lowercase();
         let hit = |text: &str| text.to_lowercase().contains(&query);
         let albums = self.albums_where(|files| hit(&album_name(files[0])) || hit(&album_artist(files[0])));
+        let mut artists = self.artists()?;
+        artists.retain(|artist| hit(&artist.name));
         let index = self.shared.index.read().unwrap();
         let tracks = index
             .files
@@ -332,7 +334,7 @@ impl Provider for LocalProvider {
             })
             .map(|f| self.track_of(f, &index))
             .collect();
-        Ok(SearchResults { albums, tracks })
+        Ok(SearchResults { artists, albums, tracks })
     }
 
     fn starred(&self) -> Result<SearchResults> {
@@ -349,7 +351,7 @@ impl Provider for LocalProvider {
             .filter(|f| index.starred.contains_key(&f.path))
             .map(|f| self.track_of(f, &index))
             .collect();
-        Ok(SearchResults { albums, tracks })
+        Ok(SearchResults { artists: Vec::new(), albums, tracks })
     }
 
     fn set_rating(&self, album: &AlbumId, rating: u8) -> Result<()> {

@@ -1,12 +1,13 @@
 use serde_json::Value;
 
-use crate::models::{Album, AlbumKind, AlbumRef, ArtistRef, Playlist, Thumbnail, Track, TrackKind};
+use crate::models::{ArtistHit, Album, AlbumKind, AlbumRef, ArtistRef, Playlist, Thumbnail, Track, TrackKind};
 use crate::nav::{Nav as _, find_all};
 use crate::util::{parse_clock, parse_year};
 
 pub const EXPLICIT_BADGE: &str = "MUSIC_EXPLICIT_BADGE";
 const GREY_OUT: &str = "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT";
 const ALBUM_PAGE: &str = "MUSIC_PAGE_TYPE_ALBUM";
+const ARTIST_PAGE: &str = "MUSIC_PAGE_TYPE_ARTIST";
 const PLAYLIST_PAGE: &str = "MUSIC_PAGE_TYPE_PLAYLIST";
 const CHANNEL_PAGE: &str = "MUSIC_PAGE_TYPE_USER_CHANNEL";
 
@@ -328,6 +329,20 @@ pub fn two_row_album(item: &Value) -> Option<Album> {
     })
 }
 
+pub fn list_item_artist(item: &Value) -> Option<ArtistHit> {
+    let renderer = item
+        .at(&["musicResponsiveListItemRenderer"])
+        .unwrap_or(item);
+    if page_type(renderer) != Some(ARTIST_PAGE) {
+        return None;
+    }
+    Some(ArtistHit {
+        browse_id: browse_id(renderer)?.to_string(),
+        name: flex_columns(renderer).first()?.run_text(&["text"])?,
+        thumbnails: thumbnails(renderer),
+    })
+}
+
 pub fn list_item_album(item: &Value) -> Option<Album> {
     let renderer = item
         .at(&["musicResponsiveListItemRenderer"])
@@ -548,6 +563,18 @@ fn plain_author(runs: &[Value]) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_artist_hit_is_told_from_other_rows() {
+        let row = |page: &str| json!({ "musicResponsiveListItemRenderer": {
+            "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Band" }] } } }],
+            "navigationEndpoint": { "browseEndpoint": { "browseId": "UCabc",
+                "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": page } } } }
+        } });
+        let hit = list_item_artist(&row(ARTIST_PAGE)).expect("an artist");
+        assert_eq!((hit.browse_id.as_str(), hit.name.as_str()), ("UCabc", "Band"));
+        assert!(list_item_artist(&row(ALBUM_PAGE)).is_none());
+    }
 
     #[test]
     fn parses_list_item() {

@@ -573,7 +573,11 @@ impl Provider for SpotifyProvider {
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
-        let (album_uris, track_uris) = self.runtime.block_on(async {
+        let (artist_uris, album_uris, track_uris) = self.runtime.block_on(async {
+            let artists = self
+                .session
+                .search(query, SearchKind::Artist, SEARCH_LIMIT)
+                .await?;
             let albums = self
                 .session
                 .search(query, SearchKind::Album, SEARCH_LIMIT)
@@ -596,8 +600,24 @@ impl Provider for SpotifyProvider {
                 .filter(|uri| uri.starts_with(TRACK_PREFIX))
                 .take(SEARCH_LIMIT)
                 .collect();
-            anyhow::Ok((albums, tracks))
+            let artists: Vec<String> = artists
+                .hits
+                .into_iter()
+                .map(|hit| hit.uri)
+                .filter(|uri| uri.starts_with(ARTIST_PREFIX))
+                .take(SEARCH_LIMIT)
+                .collect();
+            anyhow::Ok((artists, albums, tracks))
         })?;
+        let mut artist_messages =
+            self.metadata_map::<ArtistMessage>(&artist_uris, ExtensionKind::ArtistV4)?;
+        let artists = artist_uris
+            .iter()
+            .filter_map(|uri| {
+                let message = artist_messages.remove(uri)?;
+                artist_from_message(uri, &message, &self.id)
+            })
+            .collect();
         let mut album_messages =
             self.metadata_map::<AlbumMessage>(&album_uris, ExtensionKind::AlbumV4)?;
         let albums = album_uris
@@ -616,12 +636,13 @@ impl Provider for SpotifyProvider {
                 track_from_message(uri, &message, &self.id, None)
             })
             .collect();
-        Ok(SearchResults { albums, tracks })
+        Ok(SearchResults { artists, albums, tracks })
     }
 
     fn starred(&self) -> Result<SearchResults> {
         // Spotify's saved tracks are its Liked Songs; the saved albums have their own view.
         Ok(SearchResults {
+            artists: Vec::new(),
             albums: Vec::new(),
             tracks: self.saved_tracks()?,
         })

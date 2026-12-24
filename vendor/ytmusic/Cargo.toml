@@ -1,6 +1,6 @@
 # Changed by LARPlayer (2026-12-23): sonorahq/ytmusic-rs at f625709 with rquickjs 0.12 raised
-# to 0.15, whose QuickJS fixes the use-after-free bugs of RUSTSEC-2026-0709. Nothing else
-# differs; go back to the git dependency once upstream has moved.
+# to 0.15, whose QuickJS fixes the use-after-free bugs of RUSTSEC-2026-0709, and with artist
+# search added. Nothing else differs; go back to the git dependency once upstream has both.
 [package]
 name = "ytmusic"
 version = "0.1.0"

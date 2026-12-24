@@ -1405,6 +1405,10 @@ struct Main {
     remote: bool,
     /// The account that needs it set up to play the song `play_error` is about.
     soloist_offer: Option<SourceId>,
+    /// The set-up screen has opened by itself once, so a refused song doesn't keep opening it.
+    soloist_asked: bool,
+    /// The search page left for an artist's, to come back to.
+    search_page: Option<(List, Detail, SharedString, SharedString)>,
     /// A provider sign-in's thread, Tidal or Spotify, until it answers.
     login_poll: Option<std::sync::mpsc::Receiver<Result<(config::SourceConfig, String), String>>>,
     search: Entity<TextInput>,
@@ -1604,6 +1608,8 @@ impl Main {
             soloist_setup: None,
             remote: false,
             soloist_offer: None,
+            soloist_asked: false,
+            search_page: None,
             login_poll: None,
             search,
             search_seq: 0,
@@ -2465,6 +2471,7 @@ impl Main {
         self.settings_pane = None;
         self.view = view;
         self.saved_results = None;
+        self.search_page = None;
         self.list = List::Albums(Vec::new());
         self.back = None;
         self.album_page = false;
@@ -2536,7 +2543,11 @@ impl Main {
                 }
                 match result {
                     Ok((list, detail)) => {
-                        let count = list.len() + detail.as_ref().map_or(0, |d| d.songs().len());
+                        let cards = match &list {
+                            List::Shelves(shelves) => shelves.iter().map(|shelf| shelf.items.len()).sum(),
+                            list => list.len(),
+                        };
+                        let count = cards + detail.as_ref().map_or(0, |d| d.songs().len());
                         this.status = format!("{count} items").into();
                         // Liked songs should open on songs even when a source also
                         // includes its saved albums in the response.
@@ -2572,9 +2583,19 @@ impl Main {
                     return;
                 }
                 self.back = Some(match self.view {
-                    View::Home | View::Moods => self.view,
+                    View::Home | View::Moods | View::Search => self.view,
                     _ => View::Artists,
                 });
+                if self.view == View::Search && matches!(self.list, List::Shelves(_)) {
+                    self.search_page = Some((
+                        std::mem::replace(&mut self.list, List::Albums(Vec::new())),
+                        std::mem::replace(&mut self.detail, Detail::Empty),
+                        self.list_title.clone(),
+                        self.status.clone(),
+                    ));
+                    self.show_tracks = false;
+                    self.detail_seq += 1;
+                }
                 self.load_list(
                     name,
                     move |c| Ok((List::Albums(c.artist_albums(&id)?), None)),
@@ -2641,6 +2662,23 @@ impl Main {
             self.select(self.view, cx);
             self.refresh_subsonic_library(cx);
         }
+    }
+
+    /// The back link: the view an artist, genre or decade was opened from.
+    fn go_back(&mut self, back: View, cx: &mut Context<Self>) {
+        if back != View::Search {
+            return self.select(back, cx);
+        }
+        let Some((list, detail, title, status)) = self.search_page.take() else { return };
+        self.list_seq += 1; // drop the artist if still loading
+        self.detail_seq += 1;
+        self.opening = None;
+        self.saved_results = None;
+        self.album_page = false;
+        self.show_tracks = false;
+        self.back = None;
+        (self.list, self.detail, self.list_title, self.status) = (list, detail, title, status);
+        cx.notify();
     }
 
     fn remember_results(&mut self) {
@@ -3105,7 +3143,10 @@ impl Main {
                 }
                 this.view = View::Search;
                 this.saved_results = None;
-                this.list = List::Albums(Vec::new());
+                this.search_page = None;
+                this.list = List::Shelves(Vec::new());
+                this.home_scroll = gpui::ScrollHandle::new();
+                this.shelf_scrolls.clear();
                 this.show_tracks = false;
                 this.track_scroll = gpui::UniformListScrollHandle::new();
                 this.detail_seq += 1;
@@ -3114,13 +3155,13 @@ impl Main {
                 this.editor = None;
                 this.back = None;
                 this.album_page = false;
-                let songs_title: SharedString = format!("Tracks matching “{query}”").into();
+                let songs_title: SharedString = format!("Songs matching “{query}”").into();
                 this.load_list(
-                    format!("Albums matching “{query}”"),
+                    format!("Results for “{query}”"),
                     move |c| {
                         let found = c.search(&query)?;
                         Ok((
-                            List::Albums(found.albums),
+                            List::Shelves(search_shelves(found.artists, found.albums)),
                             Some(Detail::Tracks(songs_title, found.tracks)),
                         ))
                     },
@@ -6790,7 +6831,9 @@ impl Main {
 
     /// Back link, title and status, the gallery's Albums/Tracks tabs, and the layout switch.
     fn browse_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = self.settings.gallery && matches!(self.detail, Detail::Tracks(..));
+        let tabs = self.settings.gallery
+            && matches!(self.detail, Detail::Tracks(..))
+            && !matches!(self.list, List::Shelves(_));
         let tab = |id: &'static str, label: String, on: bool| {
             div()
                 .id(id)
@@ -6828,9 +6871,10 @@ impl Main {
                                     View::Genres => "← Genres",
                                     View::Home => "← Home",
                                     View::Moods => "← Moods & genres",
+                                    View::Search => "← Search results",
                                     _ => "← Years",
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| this.select(back, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.go_back(back, cx))),
                         )
                     })
                     .child(
@@ -7115,6 +7159,43 @@ impl Main {
         if moving {
             window.request_animation_frame();
         }
+        // A search lists its songs under its artists and albums.
+        if self.view == View::Search && matches!(self.detail, Detail::Tracks(..)) {
+            let total = self.detail.songs().len();
+            if total > 0 {
+                rows.push(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .pb_2()
+                                .text_lg()
+                                .font_weight(weight(FontWeight::SEMIBOLD, true))
+                                .child("Songs"),
+                        )
+                        .children(self.track_rows(0..total.min(SEARCH_SONGS), cx))
+                        .when(total > SEARCH_SONGS, |d| {
+                            d.child(
+                                div()
+                                    .id("all-songs")
+                                    .px_2()
+                                    .pt_2()
+                                    .text_xs()
+                                    .text_color(dim())
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(self.accent))
+                                    .child(format!("Show all {total} songs"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_tracks = true;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                );
+            }
+        }
         div()
             .flex_1()
             .min_w(px(0.))
@@ -7136,6 +7217,32 @@ impl Main {
                     .gap_6()
                     .children(rows),
             )
+            .into_any_element()
+    }
+
+    /// Every song a search found, with the way back to the rest of what it found.
+    fn all_songs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("results-back")
+                    .px_4()
+                    .pt_3()
+                    .text_xs()
+                    .text_color(dim())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(self.accent))
+                    .child("← Search results")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_tracks = false;
+                        cx.notify();
+                    })),
+            )
+            .child(self.detail_view(cx))
             .into_any_element()
     }
 
@@ -7247,7 +7354,7 @@ impl Main {
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(glass()))
-            .child(cover_box(cover, 44.).when(round, |d| d.rounded_full()))
+            .child(shelf_cover(cover, 44., round))
             .child(two_lines(top, bottom));
         middle_play(card, Collection::from_card(&item), cx)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -7298,7 +7405,7 @@ impl Main {
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(glass()))
-            .child(cover_box(cover, CARD_W - 16.).when(round, |d| d.rounded_full()))
+            .child(shelf_cover(cover, CARD_W - 16., round))
             .child(div().pt_1().truncate().child(top))
             .child(div().truncate().text_xs().text_color(dim()).child(bottom));
         middle_play(card, Collection::from_card(&item), cx)
@@ -7771,6 +7878,7 @@ impl Main {
                     song.track.map(|t| t.to_string()).unwrap_or_default()
                 };
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
                     .px_2()
@@ -8817,6 +8925,14 @@ impl Render for Main {
         if self.youtube_login.is_some() {
             return root.child(self.youtube_login_view(cx));
         }
+        // A refused song asks for Spotify's player there and then: a link alone is easy to miss.
+        if let Some(source) = self.soloist_offer.clone()
+            && !self.soloist_asked
+            && !crate::soloist::ready(&source)
+        {
+            self.soloist_asked = true;
+            self.show_soloist_setup(source, window, cx);
+        }
         if self.soloist_setup.is_some() {
             return root.child(self.soloist_setup_view(cx));
         }
@@ -8867,6 +8983,8 @@ impl Render for Main {
             // them shows as the gallery's album page, with a way back.
             if self.album_page && matches!(self.detail, Detail::Album(..) | Detail::Playlist(..)) {
                 main.child(self.gallery_view(window, cx).into_any_element())
+            } else if self.view == View::Search && self.show_tracks {
+                main.child(self.all_songs(cx))
             } else {
                 main.child(self.home_page(window, cx))
             }
@@ -10973,10 +11091,25 @@ const DECK_COLUMNS: usize = 3;
 const DECK_ROWS: usize = 5;
 /// A shelf card's width.
 const CARD_W: f32 = 168.;
+/// How many songs a search lists before "Show all".
+const SEARCH_SONGS: usize = 10;
 /// A mood tile's width.
 const MOOD_W: f32 = 200.;
 
 /// A shelf card's cover, its two lines, and whether the cover is round (an artist's).
+/// A search's cards: who matched first, then what they released. Its songs are listed below.
+fn search_shelves(artists: Vec<Artist>, albums: Vec<Album>) -> Vec<crate::provider::Shelf> {
+    use crate::provider::{Shelf, ShelfItem};
+    [
+        ("Artists", artists.into_iter().map(ShelfItem::Artist).collect::<Vec<_>>()),
+        ("Albums", albums.into_iter().map(ShelfItem::Album).collect()),
+    ]
+    .into_iter()
+    .filter(|(_, items)| !items.is_empty())
+    .map(|(title, items)| Shelf { title: title.into(), items })
+    .collect()
+}
+
 fn shelf_item_lines(item: &crate::provider::ShelfItem) -> (Option<CoverKey>, String, String, bool) {
     use crate::provider::ShelfItem;
     match item {
@@ -11011,6 +11144,19 @@ fn two_lines(top: String, bottom: String) -> Div {
         .overflow_hidden()
         .child(div().truncate().child(top))
         .child(div().truncate().text_xs().text_color(dim()).child(bottom))
+}
+
+/// A card's picture: an artist's is a circle. The picture has to be rounded itself, as a
+/// rounded box doesn't clip what's in it.
+fn shelf_cover(image: Option<Arc<Image>>, side: f32, round: bool) -> Div {
+    if !round {
+        return cover_box(image, side);
+    }
+    let frame = div().size(px(side)).flex_none().rounded_full().bg(glass());
+    match image {
+        Some(image) => frame.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover)),
+        None => frame,
+    }
 }
 
 fn cover_box(image: Option<Arc<Image>>, side: f32) -> Div {
@@ -11398,6 +11544,13 @@ fn image_format(bytes: &[u8]) -> ImageFormat {
 mod tests {
     use super::*;
     use gpui::point;
+
+    #[test]
+    fn a_search_shows_artists_before_albums_and_no_empty_rows() {
+        let titles = |artists, albums| search_shelves(artists, albums).into_iter().map(|shelf| shelf.title).collect::<Vec<_>>();
+        assert_eq!(titles(vec![Artist::default()], vec![Album::default()]), ["Artists", "Albums"]);
+        assert_eq!(titles(Vec::new(), vec![Album::default()]), ["Albums"]);
+    }
 
     #[test]
     fn listening_counts_delayed_progress_but_skips_stalls_and_seeks() {

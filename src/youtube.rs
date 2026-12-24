@@ -154,11 +154,21 @@ impl Provider for YouTubeProvider {
     }
 
     fn artist_albums(&self, id: &ArtistId) -> Result<Vec<Album>> {
-        let result = self.block(self.api.artist(&id.id))?;
-        Ok(result
-            .albums
+        // The library's artists are known by name only, a search's by their channel.
+        let channel = if id.id.starts_with("UC") {
+            id.id.clone()
+        } else {
+            let found = self.block(self.api.search_artists_with(&id.id, false))?;
+            found.into_iter().next().context("YouTube Music has no page for this artist")?.browse_id
+        };
+        // The artist's page stops at ten albums and ten singles; the discography has the rest.
+        let mut releases = self.block(self.api.discography(&channel)).unwrap_or_default();
+        if releases.is_empty() {
+            let page = self.block(self.api.artist(&channel))?;
+            releases = page.albums.into_iter().chain(page.singles).collect();
+        }
+        Ok(releases
             .into_iter()
-            .chain(result.singles)
             .map(|album| self.yt_album(album))
             .collect())
     }
@@ -168,13 +178,24 @@ impl Provider for YouTubeProvider {
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
-        let (tracks, albums) = self.block(async {
+        let (artists, tracks, albums) = self.block(async {
             tokio::try_join!(
+                self.api.search_artists_with(query, false),
                 self.api.search_songs_with(query, false),
                 self.api.search_albums_with(query, false)
             )
         })?;
         Ok(SearchResults {
+            artists: artists
+                .into_iter()
+                .map(|artist| Artist {
+                    id: ArtistId::new(self.id.clone(), artist.browse_id),
+                    name: artist.name,
+                    album_count: 0,
+                    cover: ytmusic::best_thumbnail(&artist.thumbnails)
+                        .map(|thumbnail| CoverKey::new(self.id.clone(), thumbnail.url.clone())),
+                })
+                .collect(),
             albums: albums
                 .into_iter()
                 .map(|album| self.yt_album(album))
@@ -193,6 +214,7 @@ impl Provider for YouTubeProvider {
             .map(|track| self.yt_track(track))
             .collect();
         Ok(SearchResults {
+            artists: Vec::new(),
             albums: Vec::new(),
             tracks,
         })
