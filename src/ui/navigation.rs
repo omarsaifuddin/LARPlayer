@@ -482,9 +482,9 @@ impl Main {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let rail = self.settings.sidebar == SidebarMode::Rail;
         let provider = self.sources.active();
-        let source = provider
-            .as_ref()
-            .map(|p| p.name().to_owned())
+        let source = self
+            .sources
+            .active_label(self.settings.show_source_name)
             .unwrap_or_else(|| "Sources".into());
         let radio = self.queue.current().filter(|t| {
             provider

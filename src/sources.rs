@@ -129,6 +129,23 @@ impl Sources {
             .map(|source| source.server.as_str())
     }
 
+    /// Whether the service's name alone may not say which source it is: a Subsonic server, or
+    /// one of several accounts with the same service.
+    fn ambiguous(&self, kind: SourceKind) -> bool {
+        kind == SourceKind::Subsonic || self.config.sources.iter().filter(|s| s.kind == kind).count() > 1
+    }
+
+    pub fn any_ambiguous(&self) -> bool {
+        self.config.sources.iter().any(|s| self.ambiguous(s.kind))
+    }
+
+    /// What the sidebar calls the active source: its service, never whose account or server
+    /// it is, unless `named` asks for that where the service alone may not tell.
+    pub fn active_label(&self, named: bool) -> Option<String> {
+        let info = self.list().into_iter().find(|info| info.active)?;
+        Some(if named && self.ambiguous(info.kind) { info.name } else { info.kind.name().into() })
+    }
+
     pub fn list(&self) -> Vec<SourceInfo> {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for source in &self.config.sources {
@@ -460,6 +477,25 @@ mod tests {
         let sources = Sources::from_parts(config, providers(&[&a.id, &b.id]), HashMap::new());
         let names: Vec<String> = sources.list().into_iter().map(|info| info.name).collect();
         assert_eq!(names, ["omar@a.example", "someone@a.example"]);
+    }
+
+    #[test]
+    fn the_sidebar_keeps_accounts_and_servers_private() {
+        let spotify = |user| SourceConfig { label: Some(format!("{user}'s name")), ..SourceConfig::new(SourceKind::Spotify, "", user, false) };
+        let (server, one, two) = (source("https://a.example"), spotify("one"), spotify("two"));
+        let label = |sources: &[&SourceConfig], named| {
+            let config = SourcesConfig {
+                sources: sources.iter().map(|s| (*s).clone()).collect(),
+                active: Some(sources[0].id.clone()),
+                ..Default::default()
+            };
+            Sources::from_parts(config, providers(&[&sources[0].id]), HashMap::new()).active_label(named).unwrap()
+        };
+        assert_eq!(label(&[&server], false), "Subsonic");
+        assert_eq!(label(&[&server], true), "a.example");
+        assert_eq!(label(&[&one, &two], false), "Spotify");
+        assert_eq!(label(&[&one, &two], true), "one's name");
+        assert_eq!(label(&[&one, &server], true), "Spotify", "the only Spotify account needs no name");
     }
 
     #[test]

@@ -642,6 +642,9 @@ pub struct Settings {
     pub check_updates: bool,
     /// The sidebar lists Recently added (Navidrome and the local library).
     pub show_recently_added: bool,
+    /// The sidebar names the Subsonic server, or which of several accounts with one service,
+    /// rather than only the service.
+    pub show_source_name: bool,
     /// Where the server's music folder is on this PC, for the tag editor (e.g. `\\nas\music`).
     pub music_folder: String,
     /// Confirmed (local folder, server prefix) per Subsonic source.
@@ -849,6 +852,7 @@ impl Default for Settings {
             gallery: true,
             check_updates: true,
             show_recently_added: true,
+            show_source_name: false,
             music_folder: String::new(),
             tag_folders: Default::default(),
             // Fresh installs only: a settings file that has the field keeps its font.

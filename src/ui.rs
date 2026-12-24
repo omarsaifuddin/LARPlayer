@@ -6110,7 +6110,22 @@ impl Main {
                             .text_xs()
                             .text_color(dim())
                             .child("For Navidrome and the local library, which know when albums were added."),
-                    ),
+                    )
+                    .when(self.sources.any_ambiguous(), |d| {
+                        d.child(self.tick_box(
+                            "show-source-name",
+                            "Show the server or account name",
+                            self.settings.show_source_name,
+                            |s| &mut s.show_source_name,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(dim())
+                                .child("At the bottom of the sidebar, for Subsonic or a service you've added more than once."),
+                        )
+                    }),
             )
             .child(
                 div()
