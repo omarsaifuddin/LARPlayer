@@ -5676,7 +5676,7 @@ impl Main {
                     ))
                     .child(self.tick_box(
                         "discord-source-covers",
-                        "Show covers from your server",
+                        "Show covers from your Subsonic server",
                         self.settings.discord_source_covers,
                         |s| &mut s.discord_source_covers,
                         cx,
