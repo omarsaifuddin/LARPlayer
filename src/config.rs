@@ -638,6 +638,8 @@ pub struct Settings {
     pub shuffle: crate::queue::Shuffle,
     /// Albums as a grid of covers (Lollypop's default) rather than a list beside the album.
     pub gallery: bool,
+    /// Ask GitHub at startup whether there's a newer release.
+    pub check_updates: bool,
     /// The sidebar lists Recently added (Navidrome and the local library).
     pub show_recently_added: bool,
     /// Where the server's music folder is on this PC, for the tag editor (e.g. `\\nas\music`).
@@ -842,6 +844,7 @@ impl Default for Settings {
             repeat: Default::default(),
             shuffle: Default::default(),
             gallery: true,
+            check_updates: true,
             show_recently_added: true,
             music_folder: String::new(),
             tag_folders: Default::default(),

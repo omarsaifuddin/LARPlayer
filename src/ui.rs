@@ -1407,6 +1407,10 @@ struct Main {
     soloist_offer: Option<SourceId>,
     /// The set-up screen has opened by itself once, so a refused song doesn't keep opening it.
     soloist_asked: bool,
+    /// A newer release than this copy, what's being done about it, and how that's gone.
+    update: Option<crate::update::Release>,
+    updating: bool,
+    update_note: SharedString,
     /// The search page left for an artist's, to come back to.
     search_page: Option<(List, Detail, SharedString, SharedString)>,
     /// A provider sign-in's thread, Tidal or Spotify, until it answers.
@@ -1609,6 +1613,9 @@ impl Main {
             remote: false,
             soloist_offer: None,
             soloist_asked: false,
+            update: None,
+            updating: false,
+            update_note: SharedString::default(),
             search_page: None,
             login_poll: None,
             search,
@@ -1692,6 +1699,9 @@ impl Main {
         this.queue.repeat = this.settings.repeat;
         this.queue.set_shuffle(this.settings.shuffle);
         this.apply_volume();
+        if this.settings.check_updates {
+            this.check_for_update(false, cx);
+        }
         if this.sources.has_configs() {
             this.connecting = Some("Connecting…");
             this.connect_sources(cx);
@@ -2662,6 +2672,60 @@ impl Main {
             self.select(self.view, cx);
             self.refresh_subsonic_library(cx);
         }
+    }
+
+    /// Asks GitHub for a newer release. `asked` says whether someone is waiting for the answer.
+    fn check_for_update(&mut self, asked: bool, cx: &mut Context<Self>) {
+        if asked {
+            self.update_note = "Checking…".into();
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async { crate::update::check() }).await;
+            this.update(cx, |this, cx| {
+                match found {
+                    Ok(release) => {
+                        if asked {
+                            this.update_note = match &release {
+                                Some(release) => format!("Version {} is available", release.version).into(),
+                                None => "You have the latest release".into(),
+                            };
+                        }
+                        this.update = release;
+                    }
+                    Err(error) if asked => this.update_note = format!("{error:#}").into(),
+                    Err(error) => eprintln!("update check: {error:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Installs the newer release and restarts, or shows its page where that's by hand.
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(release) = self.update.clone().filter(|_| !self.updating) else { return };
+        if !release.installable() {
+            cx.open_url(&release.page);
+            return;
+        }
+        self.updating = true;
+        self.update_note = SharedString::default();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(async move { crate::update::install(&release) }).await;
+            this.update(cx, |this, cx| match done {
+                Ok(()) => cx.quit(),
+                Err(error) => {
+                    this.updating = false;
+                    this.update_note = format!("Update failed: {error:#}").into();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The back link: the view an artist, genre or decade was opened from.
@@ -5876,6 +5940,35 @@ impl Main {
                             .text_color(dim())
                             .child("For Navidrome and the local library, which know when albums were added."),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .child(div().text_xs().text_color(dim()).child("Updates"))
+                    .child(self.tick_box(
+                        "check-updates",
+                        "Check for updates when LARPlayer starts",
+                        self.settings.check_updates,
+                        |s| &mut s.check_updates,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(dim())
+                            .child(format!("This is version {}.", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .child(button(
+                        "check-now",
+                        "Check now",
+                        cx.listener(|this, _, _, cx| this.check_for_update(true, cx)),
+                    ))
+                    .when(!self.update_note.is_empty(), |d| {
+                        d.child(div().text_xs().text_color(dim()).child(self.update_note.clone()))
+                    }),
             ),
         };
         div()

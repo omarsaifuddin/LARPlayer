@@ -36,6 +36,7 @@ mod tidal;
 mod youtube;
 mod youtube_home;
 mod ui;
+mod update;
 mod xrb;
 
 use anyhow::Result;

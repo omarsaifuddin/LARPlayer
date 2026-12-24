@@ -41,8 +41,9 @@ reports. It talks to these:
 | Apple (itunes.apple.com) | The song's artist and album, to find a cover for Discord | Only if you turn on *find the cover on iTunes* |
 | LRCLIB (lrclib.net) | The song's artist, title, album and length, to find its lyrics | When the song's source has no lyrics. **On** unless you turn it off |
 | MusicBrainz | The artist and album you're tagging | When you press *Find on MusicBrainz* |
+| GitHub (api.github.com) | A request for the latest release, with nothing about you | When LARPlayer starts, **on** unless you turn it off, and when you press *Check now* |
 
-The Discord switches are in Settings → Integrations, and the lyrics one is in Settings → Playback.
+The Discord switches are in Settings → Integrations, and the lyrics one is in Settings → Playback. The update check is in Settings → Interface.
 
 ## Check a download
 

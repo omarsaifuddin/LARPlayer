@@ -573,6 +573,22 @@ impl Main {
             .when(!rail, |d| d.child(div().pb_1().child(self.search.clone())))
             .child(nav)
             .child(div().h(px(1.)).mx_2().flex_none().bg(glass_hover()))
+            .when_some(self.update.as_ref(), |d, release| {
+                let label = if self.updating {
+                    "Downloading…".to_owned()
+                } else {
+                    format!("Update to {}", release.version)
+                };
+                d.child(
+                    self.nav_button("update", Nav::New, label.clone(), false)
+                        .text_color(self.accent)
+                        .tooltip(tip(label))
+                        .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                )
+                .when(!rail && !self.update_note.is_empty(), |d| {
+                    d.child(div().px_2().text_xs().text_color(dim()).child(self.update_note.clone()))
+                })
+            })
             .child(
                 self.nav_button("settings", Nav::Settings, "Settings", false)
                     .tooltip(tip("Settings"))
