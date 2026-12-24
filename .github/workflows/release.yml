@@ -34,9 +34,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ runner.os }}
-          path: |
-            target/installer/*.msi
-            LARPlayer-*.zip
+          # One pattern each: with two, the installer keeps its folders and the release misses it.
+          path: ${{ runner.os == 'Windows' && 'target/installer/*.msi' || 'LARPlayer-*.zip' }}
           if-no-files-found: error
           retention-days: 3
 
