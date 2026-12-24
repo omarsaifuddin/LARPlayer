@@ -1,6 +1,6 @@
 //! The hearts and the shelves' arrows, drawn in VectorCraft (`assets/icons`), a set for each
-//! theme: the sidebar's line work for album colours, coloured glass for Aero, polished steel
-//! for Ribbon.
+//! theme: the sidebar's line work for album colours, coloured glass for Aero, solid white
+//! shapes for Ribbon.
 use super::{Key, cached, padded};
 use crate::config::Theme;
 use gpui::{Hsla, Image, ImageFormat, RenderImage, Rgba};
@@ -38,8 +38,8 @@ impl Control {
     }
 
     /// The icon `side` device pixels square. `tint` is the theme's colour: Aero's glass takes
-    /// its hue, as the sliders do, and a liked heart in album colours is all of it. Steel
-    /// stays steel.
+    /// its hue, as the sliders do, and a liked heart in album colours is all of it. Ribbon's
+    /// stay white.
     pub fn image(self, theme: Theme, side: u32, tint: Hsla) -> Arc<RenderImage> {
         let colour = self.colour(theme, tint);
         cached(Key::Control(self, theme, side, colour), || {
@@ -127,6 +127,6 @@ mod tests {
             assert!(red[0] > red[1] + 30 && green[1] > green[0] + 30, "{theme:?} {red:?} {green:?}");
         }
         let [r, _, b] = look(Control::Hearted, Theme::Xrb, 0.);
-        assert!(r.abs_diff(b) < 12, "steel stays grey");
+        assert!(r.abs_diff(b) < 12, "Ribbon's stays white");
     }
 }

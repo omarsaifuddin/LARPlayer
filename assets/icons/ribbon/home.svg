@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <filter id="lift" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="0.7" stdDeviation="0.8" flood-color="#000" flood-opacity="0.45"/></filter>
+  <g filter="url(#lift)">
+  <title>home</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <polygon points="12,2.9 21.9,11.6 18.8,11.6 18.8,20.7 14.6,20.7 14.6,14.4 9.4,14.4 9.4,20.7 5.2,20.7 5.2,11.6 2.1,11.6" fill="#ffffff" fill-rule="evenodd" stroke="#ffffff" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</g>
+</svg>

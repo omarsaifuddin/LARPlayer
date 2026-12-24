@@ -7643,8 +7643,8 @@ impl Main {
         .flex_none()
     }
 
-    /// The faces of a shelf's back and on arrows: glass or steel buttons, or in album colours
-    /// a chevron like the sidebar's icons on the transport's plain disc.
+    /// The faces of a shelf's back and on arrows: glass buttons, Ribbon's plain triangles, or in
+    /// album colours a chevron like the sidebar's icons on the transport's plain disc.
     fn shelf_arrows(&self) -> [AnyElement; 2] {
         let plain = self.settings.theme == Theme::Album;
         [Control::Back, Control::On].map(|kind| {

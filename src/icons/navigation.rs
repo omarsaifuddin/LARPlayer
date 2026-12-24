@@ -1,5 +1,6 @@
-//! Shared 24-point navigation paths laid out in VectorCraft. Rasterize once per
-//! size and theme, independent of the continuously changing backdrop colour.
+//! Shared 24-point navigation paths laid out in VectorCraft, and Ribbon's own set of solid
+//! white shapes (`assets/icons/ribbon`). Rasterize once per size and theme, independent of
+//! the continuously changing backdrop colour.
 use super::{Key, cached, padded};
 use crate::config::Theme;
 use gpui::RenderImage;
@@ -82,26 +83,52 @@ impl Nav {
         }
     }
 
+    /// Ribbon's: a solid shape with its details cut out, not line work.
+    fn ribbon(self) -> &'static str {
+        macro_rules! svg {
+            ($name:literal) => {
+                include_str!(concat!("../../assets/icons/ribbon/", $name, ".svg"))
+            };
+        }
+        match self {
+            Self::Pin => svg!("pin"),
+            Self::Radio => svg!("radio"),
+            Self::Recent => svg!("recent"),
+            Self::Home => svg!("home"),
+            Self::Search => svg!("search"),
+            Self::Now => svg!("now"),
+            Self::History => svg!("history"),
+            Self::Liked => svg!("liked"),
+            Self::Albums => svg!("albums"),
+            Self::Artists => svg!("artists"),
+            Self::Playlists => svg!("playlists"),
+            Self::Origin => svg!("origin"),
+            Self::Moods => svg!("moods"),
+            Self::New => svg!("new"),
+            Self::Popular => svg!("popular"),
+            Self::Random => svg!("random"),
+            Self::Years => svg!("years"),
+            Self::Settings => svg!("settings"),
+            Self::Sources => svg!("sources"),
+            Self::Expand => svg!("expand"),
+            Self::Collapse => svg!("collapse"),
+        }
+    }
+
     pub fn image(self, theme: Theme, side: u32) -> Arc<RenderImage> {
         cached(Key::Navigation(self, theme, side), || {
             let path = self.path();
-            let (stroke, width) = match theme {
-                Theme::Album => ("#e5e4f1", 1.85),
-                Theme::Xrb => ("url(#chrome)", 2.6),
-                Theme::Aero => ("url(#glass)", 1.95),
+            let (stroke, width, rim) = match theme {
+                Theme::Aero => (
+                    "url(#glass)",
+                    1.95,
+                    format!(r##"<path stroke="#2396d3" stroke-width="3.6" d="{path}"/>"##),
+                ),
+                _ => ("#e5e4f1", 1.85, String::new()),
             };
-            let rim = if theme == Theme::Aero {
-                format!(r##"<path stroke="#2396d3" stroke-width="3.6" d="{path}"/>"##)
-            } else {
-                String::new()
-            };
-            let svg = format!(
+            let lines = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
                 <defs>
-                    <linearGradient id="chrome" x2="0" y2="1">
-                        <stop stop-color="#fff"/><stop offset=".55" stop-color="#f0f4fe"/>
-                        <stop offset="1" stop-color="#adb8ca"/>
-                    </linearGradient>
                     <linearGradient id="glass" x2="0" y2="1">
                         <stop stop-color="#fff"/><stop offset=".55" stop-color="#dcffff"/>
                         <stop offset="1" stop-color="#70deff"/>
@@ -111,8 +138,9 @@ impl Nav {
                     {rim}<path stroke="{stroke}" stroke-width="{width}" d="{path}"/>
                 </g></svg>"##
             );
+            let svg = if theme == Theme::Xrb { self.ribbon() } else { &lines };
             let tree =
-                usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("navigation SVG");
+                usvg::Tree::from_str(svg, &usvg::Options::default()).expect("navigation SVG");
             let mut pixels = tiny_skia::Pixmap::new(side, side).unwrap();
             let scale = side as f32 / 24.;
             resvg::render(
