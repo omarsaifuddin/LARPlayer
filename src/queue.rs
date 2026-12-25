@@ -250,8 +250,12 @@ impl Queue {
             Step::Same => {}
             Step::UpNext => self.now = self.up_next.pop_front(),
             Step::To(pos) => {
+                let wrapped = pos == 0 && self.pos + 1 >= self.order.len();
                 self.pos = pos;
                 self.now = Some(self.tracks[self.order[pos]].clone());
+                if wrapped && self.shuffle == Shuffle::Tracks && self.order.len() > 2 {
+                    self.reshuffle();
+                }
             }
             Step::End => self.now = None,
         }
@@ -499,6 +503,23 @@ mod tests {
             expected,
             "unshuffling continues linearly"
         );
+    }
+
+    #[test]
+    fn shuffle_with_repeat_all_reshuffles_on_wrap_and_keeps_peek_consistent() {
+        let mut q = Queue::seeded(11);
+        q.repeat = Repeat::All;
+        q.set_shuffle(Shuffle::Tracks);
+        q.play(tracks(12), 0);
+        let first_pass: Vec<String> = std::iter::once(q.current().unwrap().id.id.clone())
+            .chain((0..11).map(|_| q.next(true).unwrap().id.id))
+            .collect();
+        let peeked = q.peek_next(true).unwrap().clone();
+        assert_eq!(q.next(true).unwrap(), peeked);
+        let second_pass: Vec<String> = std::iter::once(peeked.id.id)
+            .chain((0..11).map(|_| q.next(true).unwrap().id.id))
+            .collect();
+        assert_ne!(first_pass, second_pass, "wrapping under repeat-all reshuffles");
     }
 
     #[test]

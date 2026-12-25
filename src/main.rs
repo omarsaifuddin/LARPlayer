@@ -21,6 +21,8 @@ mod mac_lyrics;
 mod mac_xrb;
 #[cfg(target_os = "macos")]
 mod mac_media;
+#[cfg(windows)]
+mod win_media;
 mod musicbrainz;
 mod palette;
 mod provider;

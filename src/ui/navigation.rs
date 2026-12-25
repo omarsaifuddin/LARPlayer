@@ -511,6 +511,7 @@ impl Main {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -581,7 +582,20 @@ impl Main {
             .gap_1()
             .when(aero(), |d| d.bg(surface(SIDEBAR)))
             .when(!rail, |d| d.child(div().pb_1().child(self.search.clone())))
-            .child(nav)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(nav)
+                    .child(self.scrollbar_overlay(
+                        "sidebar-sb",
+                        self.sidebar_scroll.clone(),
+                        cx,
+                    )),
+            )
             .child(div().h(px(1.)).mx_2().flex_none().bg(glass_hover()))
             .when_some(self.update.as_ref(), |d, release| {
                 let label = if self.updating {

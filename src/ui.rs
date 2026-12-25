@@ -101,9 +101,9 @@ const WAVE_FRAME: Duration = if cfg!(target_os = "macos") {
 } else {
     Duration::from_millis(22)
 };
-/// Slow album colour drift needs only 15 timer ticks per second.
+/// Slow album colour drift needs only 1 timer tick per second when steady.
 #[cfg(not(target_os = "macos"))]
-const ALBUM_FRAME: Duration = Duration::from_nanos(1_000_000_000 / 15);
+const ALBUM_FRAME: Duration = Duration::from_secs(1);
 /// Shared timer for other animated effects.
 const DEFAULT_FRAME: Duration = Duration::from_millis(33);
 /// The same on macOS, where the washes are only re-baked every [`WASH_REBAKE`] (100 ms):
@@ -1480,6 +1480,8 @@ struct Main {
     failed_edit: Option<(LibraryField, u8)>,
     #[cfg(target_os = "macos")]
     media: crate::mac_media::Controls,
+    #[cfg(windows)]
+    media: crate::win_media::Controls,
     /// The Now Playing lyrics pane's Core Animation view over GPUI's view (macOS).
     #[cfg(target_os = "macos")]
     lyrics_overlay: Option<Rc<std::cell::RefCell<crate::mac_lyrics::LyricsOverlay>>>,
@@ -1546,6 +1548,9 @@ struct Main {
     settings_save: Option<gpui::Task<()>>,
     station_seq: usize,
     track_scroll: gpui::UniformListScrollHandle,
+    list_scroll: gpui::UniformListScrollHandle,
+    settings_scroll: gpui::ScrollHandle,
+    sidebar_scroll: gpui::ScrollHandle,
     history: HashMap<SourceId, navigation::History>,
     detail: Detail,
     status: SharedString,
@@ -1582,7 +1587,7 @@ struct Main {
     /// The slider being dragged: what a move does with the pointer's x. A drag follows the
     /// pointer anywhere in the window until the button's let go, so passing over another
     /// slider doesn't move that one.
-    drag: Option<Rc<dyn Fn(&mut Main, Pixels, &mut Context<Main>)>>,
+    drag: Option<Rc<dyn Fn(&mut Main, gpui::Point<Pixels>, &mut Context<Main>)>>,
     /// The drag under way is the sidebar's edge, saved when it's let go.
     sidebar_dragged: bool,
     /// The sidebar sliding to a new state: from what width, to what, since when; the
@@ -1644,6 +1649,9 @@ impl Main {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.on_focus_out(&focus, window, |this, _, _, cx| {
+            this.cancel_capture(cx);
+        }).detach();
         let search = cx.new(|cx| TextInput::new("Search", false, cx));
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             this.on_search(event, cx)
@@ -1666,9 +1674,12 @@ impl Main {
                 None
             }
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let media = {
+            #[cfg(target_os = "macos")]
             let (controls, mut commands) = crate::mac_media::Controls::new();
+            #[cfg(windows)]
+            let (controls, mut commands) = crate::win_media::Controls::new(window);
             cx.spawn(async move |this, cx| {
                 while let Some(command) = commands.recv().await {
                     if this
@@ -1689,7 +1700,7 @@ impl Main {
                 if this
                     .update(cx, |this, cx| {
                         this.tick(cx);
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", windows))]
                         this.sync_media();
                     })
                     .is_err()
@@ -1700,7 +1711,7 @@ impl Main {
         })
         .detach();
         let mut this = Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             media,
             #[cfg(target_os = "macos")]
             lyrics_overlay: None,
@@ -1745,6 +1756,9 @@ impl Main {
             settings_save: None,
             station_seq: 0,
             track_scroll: gpui::UniformListScrollHandle::new(),
+            list_scroll: gpui::UniformListScrollHandle::new(),
+            settings_scroll: gpui::ScrollHandle::new(),
+            sidebar_scroll: gpui::ScrollHandle::new(),
             history: HashMap::new(),
             detail: Detail::Empty,
             status,
@@ -3471,12 +3485,17 @@ impl Main {
                 }
                 match result {
                     Ok((playlist, songs)) => {
+                        let start = if this.queue.shuffle() == Shuffle::Tracks && !songs.is_empty() {
+                            fastrand::usize(..songs.len())
+                        } else {
+                            0
+                        };
                         let first = match playlist {
                             Some(p) => {
                                 this.history.entry(p.id.source().clone()).or_default().opened(&p);
-                                this.queue.play_playlist(p, songs, 0)
+                                this.queue.play_playlist(p, songs, start)
                             }
-                            None => this.queue.play(songs, 0),
+                            None => this.queue.play(songs, start),
                         };
                         this.play_song(first, cx);
                     }
@@ -4196,15 +4215,21 @@ impl Main {
         pane.child(
             frame().child(
                 div()
-                    .id("lyrics")
+                    .relative()
                     .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.lyrics_scroll)
-                    // Room above the first line and below the last, so either can sit at the
-                    // reading line, and a plain sheet can scroll its ends clear of the fade.
-                    .pt(px(if synced { 160. } else { LYRIC_EDGE }))
-                    .pb(px(if synced { 320. } else { LYRIC_EDGE }))
-                    .children(lines),
+                    .child(
+                        div()
+                            .id("lyrics")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.lyrics_scroll)
+                            // Room above the first line and below the last, so either can sit at the
+                            // reading line, and a plain sheet can scroll its ends clear of the fade.
+                            .pt(px(if synced { 160. } else { LYRIC_EDGE }))
+                            .pb(px(if synced { 320. } else { LYRIC_EDGE }))
+                            .children(lines),
+                    )
+                    .child(self.scrollbar_overlay("lyrics-sb", self.lyrics_scroll.clone(), cx)),
             ),
         )
     }
@@ -4502,6 +4527,21 @@ impl Main {
         let album_id = editor.album.id.clone();
         let session = editor.folder.entity_id();
         let Some(provider) = self.sources.provider(album_id.source()) else { return };
+        let next_album_id = if provider.kind() == crate::provider::SourceKind::Local
+            && let Some(first) = forms.first()
+        {
+            AlbumId::new(
+                album_id.source().clone(),
+                crate::local::album_id_for_tags(
+                    &first.album_artist,
+                    &first.artist,
+                    &first.album,
+                    editor.files.first().and_then(|p| p.as_deref()),
+                ),
+            )
+        } else {
+            album_id.clone()
+        };
         let Some(editor) = &mut self.editor else {
             return;
         };
@@ -4561,7 +4601,7 @@ impl Main {
                 .into();
                 let view = this.view;
                 this.select(view, cx);
-                this.open(Open::Album(album_id), cx);
+                this.open(Open::Album(next_album_id), cx);
             })
             .ok();
         })
@@ -4830,7 +4870,10 @@ impl Main {
                             field.update_album(album, value);
                         }
                     }
-                } else if latest == value && field.matches(&this.detail) {
+                } else if latest == value
+                    && (field.matches(&this.detail)
+                        || matches!(&field, LibraryField::Song(id) if this.queue.current().is_some_and(|s| s.id == *id)))
+                {
                     this.failed_edit = Some((field.clone(), value));
                 }
                 if latest != value {
@@ -5154,16 +5197,20 @@ impl Main {
             self.play_or_next_album(next, Some(song.album_id.clone()), cx);
             return;
         }
-        if audio.live.is_some() || song.duration == 0 {
+        if audio.live.is_some() {
             return;
         }
         self.record_progress(&song, pos, cx);
-        let remaining = (song.duration as u64 * 1000).saturating_sub(pos.as_millis() as u64);
-        if remaining < PREFETCH_MS {
+        if song.duration > 0 {
+            let remaining = (song.duration as u64 * 1000).saturating_sub(pos.as_millis() as u64);
+            if remaining < PREFETCH_MS {
+                self.prefetch_next(cx);
+            }
+            if remaining < APPEND_MS && self.appended.is_none() {
+                self.append_next();
+            }
+        } else if pos.as_millis() >= 5_000 {
             self.prefetch_next(cx);
-        }
-        if remaining < APPEND_MS && self.appended.is_none() {
-            self.append_next();
         }
     }
 
@@ -5381,6 +5428,7 @@ impl Main {
             self.play_seq += 1;
         }
         self.queue.set_shuffle(mode);
+        self.prefetch = Prefetch::None;
         self.settings.shuffle = mode;
         self.save_settings(cx);
     }
@@ -6083,6 +6131,7 @@ impl Main {
             .min_w(px(0.))
             .min_h(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll)
             .flex()
             .flex_col()
             .gap_4()
@@ -6199,7 +6248,21 @@ impl Main {
                     .flex()
                     .gap_4()
                     .child(tabs)
-                    .child(body),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .min_h(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(body)
+                            .child(self.scrollbar_overlay(
+                                "settings-sb",
+                                self.settings_scroll.clone(),
+                                cx,
+                            )),
+                    ),
             )
             .into_any_element()
     }
@@ -6316,6 +6379,13 @@ impl Main {
         cx.notify();
     }
 
+    fn cancel_capture(&mut self, cx: &mut Context<Self>) {
+        if self.capturing.take().is_some() {
+            apply_shortcuts(&self.settings, cx);
+            cx.notify();
+        }
+    }
+
     fn tick_box(
         &self,
         id: &'static str,
@@ -6398,7 +6468,8 @@ impl Main {
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                             if enabled {
-                                this.drag = Some(Rc::new(set_at.clone()));
+                                let f = set_at.clone();
+                                this.drag = Some(Rc::new(move |this, pos, cx| f(this, pos.x, cx)));
                             }
                             set_at(this, e.position.x, cx)
                         }),
@@ -6463,7 +6534,7 @@ impl Main {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn sync_media(&mut self) {
         if self.loading.is_some() {
             return;
@@ -6474,9 +6545,17 @@ impl Main {
             .update(self.queue.current().filter(|_| loaded), position, playing);
     }
 
-    #[cfg(target_os = "macos")]
-    fn media_command(&mut self, command: crate::mac_media::Command, cx: &mut Context<Self>) {
+    #[cfg(any(target_os = "macos", windows))]
+    fn media_command(
+        &mut self,
+        #[cfg(target_os = "macos")] command: crate::mac_media::Command,
+        #[cfg(windows)] command: crate::win_media::Command,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "macos")]
         use crate::mac_media::Command;
+        #[cfg(windows)]
+        use crate::win_media::Command;
         match command {
             Command::Toggle => self.toggle_play(cx),
             Command::Play if !self.playback().1 => self.toggle_play(cx),
@@ -6833,8 +6912,8 @@ impl Main {
                     let from = f32::from(e.position.x);
                     this.sidebar_dragged = true;
                     this.drag = Some(Rc::new(
-                        move |this: &mut Main, x, cx: &mut Context<Main>| {
-                            let w = width + f32::from(x) - from;
+                        move |this: &mut Main, pos, cx: &mut Context<Main>| {
+                            let w = width + f32::from(pos.x) - from;
                             let (mode, full) = if w < RAIL_SNAP {
                                 (SidebarMode::Rail, this.settings.sidebar_width)
                             } else {
@@ -7483,18 +7562,27 @@ impl Main {
             .child(self.browse_header(cx))
             .child(
                 div()
-                    .id("home-page")
-                    .restrict_scroll_to_axis()
+                    .relative()
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.home_scroll)
-                    .px(px(GALLERY_PAD))
-                    .pb_6()
                     .flex()
                     .flex_col()
-                    .gap_6()
-                    .children(rows),
+                    .child(
+                        div()
+                            .id("home-page")
+                            .restrict_scroll_to_axis()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.home_scroll)
+                            .px(px(GALLERY_PAD))
+                            .pb_6()
+                            .flex()
+                            .flex_col()
+                            .gap_6()
+                            .children(rows),
+                    )
+                    .child(self.scrollbar_overlay("home-sb", self.home_scroll.clone(), cx)),
             )
             .into_any_element()
     }
@@ -7791,6 +7879,7 @@ impl Main {
             rows,
             cx.processor(|this, range: Range<usize>, _, cx| this.list_rows(range, cx)),
         )
+        .track_scroll(&self.list_scroll)
         .flex_1()
     }
 
@@ -7831,18 +7920,43 @@ impl Main {
                 .floor()
                 .max(1.) as usize;
             let rows = self.list.len().div_ceil(cols);
-            uniform_list(
-                "gallery",
-                rows,
-                cx.processor(move |this, rows: Range<usize>, _, cx| {
-                    this.gallery_rows(rows, cols, cx)
-                }),
-            )
-            .track_scroll(&self.gallery_scroll)
-            .flex_1()
-            .into_any_element()
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(
+                    uniform_list(
+                        "gallery",
+                        rows,
+                        cx.processor(move |this, rows: Range<usize>, _, cx| {
+                            this.gallery_rows(rows, cols, cx)
+                        }),
+                    )
+                    .track_scroll(&self.gallery_scroll)
+                    .flex_1(),
+                )
+                .child(self.scrollbar_overlay(
+                    "gallery-sb",
+                    self.gallery_scroll.0.borrow().base_handle.clone(),
+                    cx,
+                ))
+                .into_any_element()
         } else {
-            self.list(cx).into_any_element()
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(self.list(cx))
+                .child(self.scrollbar_overlay(
+                    "list-sb",
+                    self.list_scroll.0.borrow().base_handle.clone(),
+                    cx,
+                ))
+                .into_any_element()
         };
         div()
             .flex_1()
@@ -8206,7 +8320,92 @@ impl Main {
                         this.save_field(key.clone(), value, cx);
                     }))))
             )
-            .child(body)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .child(self.scrollbar_overlay(
+                        "tracks-sb",
+                        self.track_scroll.0.borrow().base_handle.clone(),
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn scrollbar_overlay(
+        &self,
+        id: &'static str,
+        handle: gpui::ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let max_y = handle.max_offset().y;
+        let bounds = handle.bounds();
+        let vh = bounds.size.height;
+        if max_y <= px(0.) || vh <= px(0.) {
+            return div().into_any_element();
+        }
+        let offset = handle.offset();
+        let pad = px(4.);
+        let track_h = (vh - pad * 2.).max(px(1.));
+        let total_h = vh + max_y;
+        let thumb_h = (track_h * (vh / total_h)).max(px(28.)).min(track_h);
+        let travel = (track_h - thumb_h).max(px(0.));
+        let frac = (-offset.y / max_y).clamp(0., 1.);
+        let thumb_top = pad + travel * frac;
+        div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .w(px(12.))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let click_y = e.position.y - bounds.origin.y - pad;
+                    let thumb_y = travel * frac;
+                    let grab_offset = if click_y >= thumb_y && click_y <= thumb_y + thumb_h {
+                        click_y - thumb_y
+                    } else {
+                        let new_frac = if travel > px(0.) {
+                            ((click_y - thumb_h * 0.5) / travel).clamp(0., 1.)
+                        } else {
+                            0.
+                        };
+                        handle.set_offset(point(offset.x, -max_y * new_frac));
+                        thumb_h * 0.5
+                    };
+                    let handle = handle.clone();
+                    this.drag = Some(Rc::new(move |_, pos, cx| {
+                        let new_frac = if travel > px(0.) {
+                            ((pos.y - bounds.origin.y - pad - grab_offset) / travel).clamp(0., 1.)
+                        } else {
+                            0.
+                        };
+                        handle.set_offset(point(offset.x, -max_y * new_frac));
+                        cx.notify();
+                    }));
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(thumb_top)
+                    .right(px(3.))
+                    .w(px(6.))
+                    .h(thumb_h)
+                    .rounded_full()
+                    .bg(rgba(0xffffff48))
+                    .hover(|s| s.bg(rgba(0xffffff80))),
+            )
             .into_any_element()
     }
 
@@ -8332,7 +8531,7 @@ impl Main {
         let rows = self.track_rows(0..songs.len(), cx);
         let disc_titles = match &self.detail {
             Detail::Album(album, _)
-                if songs.iter().any(|s| s.disc_number != songs[0].disc_number) =>
+                if songs.iter().any(|s| s.disc_number.unwrap_or(1) != songs[0].disc_number.unwrap_or(1)) =>
             {
                 Some(album.disc_titles.as_slice())
             }
@@ -8352,7 +8551,7 @@ impl Main {
                 };
                 list.push(
                     div()
-                        .id(("disc", disc as usize))
+                        .id(("disc", ix))
                         .px_3()
                         .pt_3()
                         .pb_1()
@@ -8448,11 +8647,17 @@ impl Main {
                         .map_or(pos, |share| (share * s.duration as f32) as u64);
                     if live {
                         "LIVE".into()
+                    } else if s.duration == 0 {
+                        mmss(at)
                     } else {
                         format!("{} / {}", mmss(at), mmss(s.duration as u64))
                     }
                 },
-                if live { 0. } else { self.scrub.unwrap_or(pos as f32 / s.duration.max(1) as f32) },
+                if live || s.duration == 0 {
+                    0.
+                } else {
+                    self.scrub.unwrap_or(pos as f32 / s.duration as f32)
+                },
             ),
             None => Default::default(),
         };
@@ -8516,8 +8721,8 @@ impl Main {
                                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
                                     this.scrub = Some(this.seek_share(e.position.x));
                                     this.drag = Some(Rc::new(
-                                        |this: &mut Main, x, cx: &mut Context<Main>| {
-                                            this.scrub = Some(this.seek_share(x));
+                                        |this: &mut Main, pos, cx: &mut Context<Main>| {
+                                            this.scrub = Some(this.seek_share(pos.x));
                                             cx.notify();
                                         },
                                     ));
@@ -8607,7 +8812,31 @@ impl Main {
                                             d.max_w(px(480.)).child(div().text_xs().text_color(dim()).truncate().child(note))
                                         }
                                         (None, None) => {
-                                            d.child(self.artist_and_album(song.as_ref(), cx))
+                                            let current_failed = self.failed_edit.clone().filter(|(key, _)| {
+                                                matches!(key, LibraryField::Song(id) if self.queue.current().is_some_and(|s| s.id == *id))
+                                            });
+                                            match current_failed {
+                                                Some((key, value)) => d.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .text_xs()
+                                                        .text_color(self.accent)
+                                                        .child("Couldn't save favourite.")
+                                                        .child(
+                                                            div()
+                                                                .id("retry-save-bar")
+                                                                .underline()
+                                                                .cursor_pointer()
+                                                                .child("Retry")
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.save_field(key.clone(), value, cx);
+                                                                })),
+                                                        ),
+                                                ),
+                                                None => d.child(self.artist_and_album(song.as_ref(), cx)),
+                                            }
                                         }
                                     }),
                             )
@@ -9137,8 +9366,8 @@ impl Main {
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {
                             this.drag =
-                                Some(Rc::new(|this: &mut Main, x, cx: &mut Context<Main>| {
-                                    this.set_volume_at(x, cx)
+                                Some(Rc::new(|this: &mut Main, pos, cx: &mut Context<Main>| {
+                                    this.set_volume_at(pos.x, cx)
                                 }));
                             this.set_volume_at(e.position.x, cx)
                         }),
@@ -9240,10 +9469,14 @@ impl Render for Main {
             div()
                 .key_context("Player")
                 .track_focus(&self.focus)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.cancel_capture(cx)),
+                )
                 .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                     if let Some(drag) = this.drag.clone() {
                         if e.pressed_button == Some(MouseButton::Left) {
-                            drag(this, e.position.x, cx);
+                            drag(this, e.position, cx);
                         } else {
                             this.end_drag(cx);
                         }
@@ -9463,8 +9696,6 @@ struct Shell {
     native_failed: bool,
     #[cfg(windows)]
     native_look: Option<XrbLook>,
-    #[cfg(windows)]
-    last_album_frame: Option<Instant>,
     /// The wave frame last drawn on the Metal layer: logical size, look and wave moment.
     #[cfg(target_os = "macos")]
     xrb_wave_key: Option<((u32, u32), XrbLook, u32)>,
@@ -9724,7 +9955,17 @@ impl Shell {
                         }
                         Theme::Aero if settings.aero.bubbles => BUBBLE_FRAME,
                         #[cfg(not(target_os = "macos"))]
-                        Theme::Album => ALBUM_FRAME,
+                        Theme::Album => {
+                            if palette::is_neutral(&main.backdrop.to)
+                                && main.backdrop.since.elapsed() >= Backdrop::BLEND
+                            {
+                                TICK
+                            } else if main.backdrop.since.elapsed() < Backdrop::BLEND {
+                                DEFAULT_FRAME
+                            } else {
+                                ALBUM_FRAME
+                            }
+                        }
                         _ => DEFAULT_FRAME,
                     }
                 }) else {
@@ -9831,8 +10072,6 @@ impl Shell {
             native_failed: std::env::var_os("LARPLAYER_SOFTWARE_XRB").is_some(),
             #[cfg(windows)]
             native_look: None,
-            #[cfg(windows)]
-            last_album_frame: None,
             #[cfg(target_os = "macos")]
             xrb_wave_key: None,
         }
@@ -10651,6 +10890,7 @@ impl Render for Shell {
         let xrb_washes = washes.clone();
         let main = self.main.read(cx);
         let font = main.settings.font.clone();
+        let blending = main.backdrop.since.elapsed() < Backdrop::BLEND;
         #[cfg(windows)]
         let aero_parts = self.aero_parts(aero_look.is_some_and(|l| !l.glass));
         div()
@@ -10679,35 +10919,16 @@ impl Render for Shell {
                                     ),
                                 ));
                             } else {
-                                // The Album backdrop: base, the album's hue as a vertical
-                                // gradient, and the washes swirling over them. On macOS all
-                                // three are baked into one small opaque image (10 fps, in
-                                // step with the washes) so one textured quad draws the whole
-                                // backdrop; the other platforms keep the three layers.
-                                #[cfg(target_os = "macos")]
                                 paint_album_backdrop(
                                     &scene,
                                     &mut washes.borrow_mut(),
+                                    #[cfg(not(target_os = "macos"))]
+                                    blending,
+                                    #[cfg(target_os = "macos")]
+                                    true,
                                     bounds,
                                     window,
                                 );
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    window.paint_quad(fill(bounds, scene.base));
-                                    xrb::paint_gradient(
-                                        scene.accent,
-                                        palette::presence(&scene),
-                                        bounds,
-                                        window,
-                                    );
-                                    paint_washes_image(
-                                        &scene,
-                                        &mut washes.borrow_mut(),
-                                        true,
-                                        bounds,
-                                        window,
-                                    );
-                                }
                             }
                         },
                     )
@@ -11660,10 +11881,10 @@ fn backdrop_texels((w, h): (f32, f32)) -> (u32, u32) {
 /// small opaque image and stretched over `bounds`: one textured quad a frame instead of a
 /// full-window solid, a full-window gradient and a washes image. The one-texel bleed round
 /// the image keeps GPUI's atlas filtering from pulling in its neighbours.
-#[cfg(target_os = "macos")]
 fn paint_album_backdrop(
     scene: &Scene,
     last: &mut Option<(Arc<RenderImage>, Instant)>,
+    every_frame: bool,
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
@@ -11675,20 +11896,31 @@ fn paint_album_backdrop(
         window.paint_quad(fill(bounds, scene.base));
         return;
     }
-    let image = Arc::new(RenderImage::new([image::Frame::new(
-        palette::backdrop_image(
-            scene,
-            xrb::gradient(scene.accent),
-            palette::presence(scene),
-            (w, h),
-            backdrop_texels((w, h)),
-            1,
-        ),
-    )]));
-    if let Some((old, _)) = last.replace((image.clone(), Instant::now())) {
-        window.drop_image(old).ok();
+    let texels = backdrop_texels((w, h));
+    let stale = last.as_ref().is_none_or(|(image, at)| {
+        let size = image.size(0);
+        every_frame
+            || at.elapsed() >= WASH_REBAKE
+            || (size.width.0 as u32, size.height.0 as u32) != (texels.0 + 2, texels.1 + 2)
+    });
+    if stale {
+        let image = Arc::new(RenderImage::new([image::Frame::new(
+            palette::backdrop_image(
+                scene,
+                xrb::gradient(scene.accent),
+                palette::presence(scene),
+                (w, h),
+                texels,
+                1,
+            ),
+        )]));
+        if let Some((old, _)) = last.replace((image, Instant::now())) {
+            window.drop_image(old).ok();
+        }
     }
-    paint_baked_washes(&image, bounds, window);
+    if let Some((image, _)) = last {
+        paint_baked_washes(image, bounds, window);
+    }
 }
 
 /// The scene's washes baked into one small image and stretched over `bounds`: one
@@ -11747,10 +11979,13 @@ fn paint_baked_washes(image: &Arc<RenderImage>, bounds: Bounds<Pixels>, window: 
 }
 
 /// How many window pixels each texel of the baked washes covers.
-const WASH_TEXEL: f32 = 12.;
+const WASH_TEXEL: f32 = 6.;
 /// How often the baked washes catch up with their drift: often enough that their slow
 /// swing never visibly steps.
+#[cfg(target_os = "macos")]
 const WASH_REBAKE: Duration = Duration::from_millis(100);
+#[cfg(not(target_os = "macos"))]
+const WASH_REBAKE: Duration = Duration::from_secs(1);
 
 /// How far in from the lyrics pane's top and bottom lines fade in.
 const LYRIC_EDGE: f32 = 90.;
@@ -12077,7 +12312,7 @@ mod tests {
 
     #[test]
     fn backdrop_texels_cover_the_window() {
-        assert_eq!(super::backdrop_texels((1200., 760.)), (100, 64));
+        assert_eq!(super::backdrop_texels((1200., 760.)), (200, 127));
         assert_eq!(super::backdrop_texels((1., 1.)), (2, 2));
     }
 
