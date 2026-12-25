@@ -868,6 +868,33 @@ fn album_id(key: &str) -> String {
     hash(key)
 }
 
+pub(crate) fn album_id_for_tags(
+    album_artist: &str,
+    artist: &str,
+    album: &str,
+    path: Option<&Path>,
+) -> String {
+    let aa = if !album_artist.trim().is_empty() {
+        album_artist.trim()
+    } else if !artist.trim().is_empty() {
+        artist.trim()
+    } else {
+        "Unknown artist"
+    };
+    let al = if !album.trim().is_empty() {
+        album.trim().to_owned()
+    } else if let Some(p) = path {
+        p.parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("Unknown album")
+            .to_owned()
+    } else {
+        "Unknown album".to_owned()
+    };
+    album_id(&format!("{}\0{}", aa.to_lowercase(), al.to_lowercase()))
+}
+
 fn album_artist(file: &FileEntry) -> String {
     file.album_artist.as_deref().or(file.artist.as_deref()).unwrap_or("Unknown artist").to_owned()
 }

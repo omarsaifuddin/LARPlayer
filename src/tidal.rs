@@ -519,10 +519,11 @@ impl TidalClient {
         {
             return Ok(credentials.access_token.clone());
         }
+        let mut target = credentials.clone();
         if demote {
-            credentials.lane = Lane::Refused;
+            target.lane = Lane::Refused;
         }
-        let renewed = renew(&self.agent, &credentials)?;
+        let renewed = renew(&self.agent, &target)?;
         if let Ok(secret) = serde_json::to_string(&renewed)
             && let Err(error) = self.config.rotate_secret(|old| {
                 serde_json::from_str::<Credentials>(old).is_ok_and(|saved| {

@@ -779,7 +779,7 @@ impl Deck {
             State::Loading if song.asked.is_some_and(|at| now.duration_since(at) > PATIENCE) => {
                 self.fail("Spotify's player didn't start the song".into(), now);
             }
-            State::Started if song.at(now) > song.length + OVERRUN => self.over(now),
+            State::Started if song.here() && song.at(now) > song.length + OVERRUN => self.over(now),
             _ => {}
         }
     }

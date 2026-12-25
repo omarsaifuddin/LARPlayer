@@ -197,6 +197,11 @@ pub fn padded(w: u32, h: u32, f: impl Fn(u32, u32) -> image::Rgba<u8>) -> image:
 /// images into one texture with no gap between them, so an image scaled smoothly blends
 /// its edge with whatever lies next to it, which shows as a noisy square round it.
 pub fn paint(at: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
+    DROPPED.with_borrow_mut(|dropped| {
+        for old in dropped.drain(..) {
+            window.drop_image(old).ok();
+        }
+    });
     let texels = image.size(0);
     let texel = size(
         at.size.width / (texels.width.0 as f32 - 2.).max(1.),
@@ -208,7 +213,7 @@ pub fn paint(at: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
     });
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Navigation(Nav, crate::config::Theme, u32, u16),
     Control(Control, crate::config::Theme, u32, [u16; 3]),
@@ -217,16 +222,30 @@ enum Key {
     Gloss([u32; 3], u32, u32, u32),
 }
 
+const MAX_CACHE: usize = 256;
+
 thread_local! {
-    static CACHE: RefCell<HashMap<Key, Arc<RenderImage>>> = RefCell::default();
+    static CACHE: RefCell<(u64, HashMap<Key, (u64, Arc<RenderImage>)>)> = RefCell::default();
+    static DROPPED: RefCell<Vec<Arc<RenderImage>>> = RefCell::default();
 }
 
 fn cached(key: Key, draw: impl FnOnce() -> image::RgbaImage) -> Arc<RenderImage> {
-    CACHE.with_borrow_mut(|cache| {
-        cache
-            .entry(key)
-            .or_insert_with(|| Arc::new(RenderImage::new([image::Frame::new(draw())])))
-            .clone()
+    CACHE.with_borrow_mut(|(tick, cache)| {
+        *tick += 1;
+        let now = *tick;
+        if let Some((used, img)) = cache.get_mut(&key) {
+            *used = now;
+            return img.clone();
+        }
+        if cache.len() >= MAX_CACHE
+            && let Some(evict) = cache.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| k.clone())
+            && let Some((_, old)) = cache.remove(&evict)
+        {
+            DROPPED.with_borrow_mut(|dropped| dropped.push(old));
+        }
+        let img = Arc::new(RenderImage::new([image::Frame::new(draw())]));
+        cache.insert(key, (now, img.clone()));
+        img
     })
 }
 

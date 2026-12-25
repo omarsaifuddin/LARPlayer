@@ -80,18 +80,22 @@ impl Main {
                     return self.track_started(song, cx);
                 }
                 let (at, playing) = it.player.position();
-                if !playing || song.duration == 0 {
+                if !playing {
                     self.listening.last = None;
                     return;
                 }
                 self.record_progress(&song, at, cx);
-                let remaining = (song.duration as u64 * 1000).saturating_sub(at.as_millis() as u64);
-                if remaining < PREFETCH_MS {
+                if song.duration > 0 {
+                    let remaining = (song.duration as u64 * 1000).saturating_sub(at.as_millis() as u64);
+                    if remaining < PREFETCH_MS {
+                        self.prefetch_next(cx);
+                    }
+                    if remaining < FOLLOW_MS && let Some(it) = &self.soloist {
+                        let next = self.queue.peek_next(true).filter(|next| *next.id.source() == it.source);
+                        it.player.follow(next.map(|next| (next.id.as_str(), length(next))));
+                    }
+                } else if at.as_millis() >= 5_000 {
                     self.prefetch_next(cx);
-                }
-                if remaining < FOLLOW_MS && let Some(it) = &self.soloist {
-                    let next = self.queue.peek_next(true).filter(|next| *next.id.source() == it.source);
-                    it.player.follow(next.map(|next| (next.id.as_str(), length(next))));
                 }
             }
             Some(State::Next(id)) => match self.queue.next(true) {

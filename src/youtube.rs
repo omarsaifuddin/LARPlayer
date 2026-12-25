@@ -461,7 +461,8 @@ impl LiveSegments {
     fn fragment(&mut self) -> io::Result<()> {
         use std::time::Duration;
 
-        for attempt in 0..4 {
+        let mut renewed = false;
+        for _attempt in 0..4 {
             let (mut url, headers) = self.locator.request();
             if let Some(sequence) = self.next {
                 use std::fmt::Write;
@@ -475,7 +476,8 @@ impl LiveSegments {
                 .timeout_global(Some(Duration::from_secs(8))).build().call()
             {
                 Ok(response) => response,
-                Err(ureq::Error::StatusCode(401 | 403 | 410)) if attempt == 0 => {
+                Err(ureq::Error::StatusCode(401 | 403 | 410)) if !renewed => {
+                    renewed = true;
                     if self.runtime.block_on(self.locator.renew()).is_err() {
                         break;
                     }

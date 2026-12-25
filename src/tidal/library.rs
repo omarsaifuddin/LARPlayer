@@ -101,7 +101,7 @@ pub(super) fn home(provider: &TidalProvider, sink: &mut dyn FnMut(HomeFeed)) -> 
         .get("/pages/home", &[("deviceType", "BROWSER".into())])?;
     feed.shelves.extend(shelves(&provider.id, &page));
     sink(feed);
-    library.map(|_| ())
+    Ok(())
 }
 
 pub(super) fn open(

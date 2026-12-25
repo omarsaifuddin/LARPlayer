@@ -64,17 +64,27 @@ impl Control {
 
     /// The same as a picture, whose shape the bubbles' film goes over.
     pub fn picture(self, theme: Theme, side: u32, tint: Hsla) -> Arc<Image> {
-        thread_local!(static PICTURES: RefCell<HashMap<(Control, Theme, u32, [u16; 3]), Arc<Image>>> = RefCell::default());
+        const MAX_PICTURES: usize = 128;
+        thread_local!(static PICTURES: RefCell<(u64, HashMap<(Control, Theme, u32, [u16; 3]), (u64, Arc<Image>)>)> = RefCell::default());
         let colour = self.colour(theme, tint);
-        PICTURES.with_borrow_mut(|pictures| {
-            pictures
-                .entry((self, theme, side, colour))
-                .or_insert_with(|| {
-                    let mut png = std::io::Cursor::new(Vec::new());
-                    self.pixels(theme, side, colour).write_to(&mut png, image::ImageFormat::Png).expect("PNG in memory");
-                    Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner()))
-                })
-                .clone()
+        PICTURES.with_borrow_mut(|(tick, pictures)| {
+            *tick += 1;
+            let now = *tick;
+            let key = (self, theme, side, colour);
+            if let Some((used, pic)) = pictures.get_mut(&key) {
+                *used = now;
+                return pic.clone();
+            }
+            if pictures.len() >= MAX_PICTURES
+                && let Some(evict) = pictures.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| *k)
+            {
+                pictures.remove(&evict);
+            }
+            let mut png = std::io::Cursor::new(Vec::new());
+            self.pixels(theme, side, colour).write_to(&mut png, image::ImageFormat::Png).expect("PNG in memory");
+            let pic = Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner()));
+            pictures.insert(key, (now, pic.clone()));
+            pic
         })
     }
 
