@@ -25,6 +25,9 @@ jobs:
         os: ${{ fromJSON(github.event.repository.private && github.event_name != 'workflow_dispatch' && '["windows-latest", "ubuntu-latest"]' || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # Nobody debugs these builds: a panic still says its file and line.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install what a Linux build needs
@@ -38,6 +41,11 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev libdbus-1-dev
       - run: rustup update stable --no-self-update && rustup default stable
+      # Cargo.toml optimises the libraries so that a dev build plays music smoothly. The tests take
+      # a second either way, and compiling 700 crates unoptimised is several times faster.
+      - name: Leave the libraries unoptimised
+        shell: bash
+        run: printf '[profile.dev.package."*"]\nopt-level = 0\n' >> ~/.cargo/config.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked
       - run: cargo build --locked
