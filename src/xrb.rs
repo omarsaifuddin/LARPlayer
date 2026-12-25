@@ -476,6 +476,7 @@ fn sparkle(seed: [f32; 3], t: f32, ratio: f32) -> (f32, f32, f32, f32) {
 
 /// The gradient over `bounds`, at `strength` (1: opaque; less lets what's under show).
 #[cfg_attr(target_os = "macos", allow(dead_code))]
+#[allow(dead_code)]
 pub fn paint_gradient(accent: Rgba, strength: f32, bounds: Bounds<Pixels>, window: &mut Window) {
     let (top, bottom) = gradient(accent);
     let (top, bottom) = (Rgba { a: strength, ..top }, Rgba { a: strength, ..bottom });

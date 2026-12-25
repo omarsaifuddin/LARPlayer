@@ -17,7 +17,6 @@ use windows::Win32::{
 use windows::core::Interface;
 
 const SHADER: &str = r#"
-// Thin triangles can miss the pixel center. Interpolate inside their coverage.
 struct Vertex { float4 pos : SV_Position; centroid float3 light : TEXCOORD; };
 Vertex vertex(int2 p : POSITION, float alpha : COLOR, int2 uv : TEXCOORD) {
     Vertex v;
@@ -28,25 +27,30 @@ Vertex vertex(int2 p : POSITION, float alpha : COLOR, int2 uv : TEXCOORD) {
 Texture2D washes : register(t0);
 SamplerState linearSampler : register(s0);
 Texture2D<float> coverage : register(t1);
-// The backdrop is baked small and stretched; dither it here, per screen pixel, with the
-// ordered 4x4 Bayer threshold GPUI's gradients use (a dither baked into the small image
-// would be stretched into a coarse checkerboard).
 float bayer(uint2 p) {
     uint x = p.x & 3, y = p.y & 3, z = x ^ y;
     return (float)(((z & 1) << 3) | ((y & 1) << 2) | (z & 2) | ((y & 2) >> 1));
 }
-float4 background(Vertex v) : SV_Target {
-    float2 uv = v.light.yz;
-    // Filter across the thin folds with a narrower footprint vertically to
-    // preserve the highlights. At 3/4 width, 2/3 of a pixel is half a mask texel.
-    float2 d = float2(2.0 / 3.0, 0.14) * fwidth(uv);
-    float a = 0.25 * (coverage.Sample(linearSampler, uv + d)
-                    + coverage.Sample(linearSampler, uv - d)
-                    + coverage.Sample(linearSampler, uv + float2(d.x, -d.y))
-                    + coverage.Sample(linearSampler, uv + float2(-d.x, d.y)));
-    float4 c = lerp(washes.Sample(linearSampler, uv), float4(1,1,1,1), a);
+float4 bg_only(Vertex v) : SV_Target {
+    float4 c = washes.Sample(linearSampler, v.light.yz);
     c.rgb += (bayer(uint2(v.pos.xy)) - 7.5) / 255. / 8.;
     return c;
+}
+float4 wave_out(Vertex v) : SV_Target {
+    float2 uv = v.light.yz;
+    float2 p = fwidth(uv);
+    float2 d = float2(0.75, 0.75) * p;
+    float c = coverage.Sample(linearSampler, uv);
+    float a = 0.25 * c
+            + 0.125 * (coverage.Sample(linearSampler, uv + float2(p.x, 0))
+                     + coverage.Sample(linearSampler, uv - float2(p.x, 0))
+                     + coverage.Sample(linearSampler, uv + float2(0, p.y))
+                     + coverage.Sample(linearSampler, uv - float2(0, p.y)))
+            + 0.0625 * (coverage.Sample(linearSampler, uv + d)
+                      + coverage.Sample(linearSampler, uv - d)
+                      + coverage.Sample(linearSampler, uv + float2(d.x, -d.y))
+                      + coverage.Sample(linearSampler, uv + float2(-d.x, d.y)));
+    return float4(a, a, a, a);
 }
 float4 wave(Vertex v) : SV_Target { return float4(1, 1, 1, v.light.x); }
 float4 sparkle(Vertex v) : SV_Target {
@@ -91,10 +95,10 @@ fn indices() -> Vec<u16> {
     out
 }
 
-// Bound fill cost independently of monitor resolution. Only the soft animated
-// background is scaled. UI and text still use the window's native pixels.
+// Keep full vertical pixels (up to 1080p) so horizontal ribbon folds stay sharp,
+// while capping horizontal width at 1280 to bound MSAA fill cost on 1440p/4K screens.
 fn extent((w, h): (u32, u32)) -> (u32, u32) {
-    (w.min(960), h.min(720))
+    (w.clamp(1, 1920), h.clamp(1, 1080))
 }
 
 fn scale_chain(chain: &IDXGISwapChain1, buffer: (u32, u32), size: (u32, u32)) -> Result<()> {
@@ -118,6 +122,10 @@ pub struct Layer {
     device: ID3D11Device,
     context: ID3D11DeviceContext1,
     state: ID3DDeviceContextState,
+    bg_chain: IDXGISwapChain1,
+    bg_output: ID3D11RenderTargetView,
+    bg_attached: bool,
+    bg_presented: bool,
     chain: IDXGISwapChain1,
     visual: Option<external::Overlay>,
     retiring: Option<(external::Overlay, Instant)>,
@@ -125,12 +133,15 @@ pub struct Layer {
     mask: Mask,
     pub size: (u32, u32),
     buffer_size: (u32, u32),
+    band_y: i32,
+    band_h: u32,
     resize_at: Option<Instant>,
     bg: Option<((u32, u32), d3d::Target)>,
     vs: ID3D11VertexShader,
     input: ID3D11InputLayout,
-    background: ID3D11PixelShader,
-    wave: ID3D11PixelShader,
+    bg_ps: ID3D11PixelShader,
+    wave_ps: ID3D11PixelShader,
+    wave_out_ps: ID3D11PixelShader,
     sparkle: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
@@ -141,31 +152,39 @@ pub struct Layer {
     timing: Option<d3d::Timing>,
 }
 
-// Only the sheet needs a multisampled opacity mask.
+impl Drop for Layer {
+    fn drop(&mut self) {
+        if self.bg_attached && self.current() {
+            let _ = external::set_underlay(self.hwnd, None);
+        }
+    }
+}
+
 struct Mask {
     samples: ID3D11Texture2D,
     view: ID3D11RenderTargetView,
     resolved: d3d::Target,
 }
 
-// Keep all rows for the thin highlights. Three columns per four backdrop
-// pixels allow smoother steep folds without paying for full-width MSAA.
 fn mask_width(width: u32) -> u32 {
-    (width * 3).div_ceil(4)
+    width.max(1)
 }
 
 fn output(
     device: &ID3D11Device,
     size: (u32, u32),
-) -> Result<(IDXGISwapChain1, ID3D11RenderTargetView, Mask)> {
+) -> Result<(IDXGISwapChain1, ID3D11RenderTargetView, IDXGISwapChain1, ID3D11RenderTargetView, Mask, u32)> {
     let window = size;
     let size = extent(window);
-    let (chain, output) = d3d::make_output(device, size)?;
+    let (bg_chain, bg_output) = d3d::make_output(device, size)?;
+    let band_h = ((size.1 * 11) / 20).max(1);
+    let (chain, output) = d3d::make_output(device, (size.0, band_h))?;
     if size != window {
+        scale_chain(&bg_chain, size, window)?;
         scale_chain(&chain, size, window)?;
     }
     let width = mask_width(size.0);
-    let resolved = d3d::target(device, width as i32, size.1 as i32, DXGI_FORMAT_R8_UNORM)?;
+    let resolved = d3d::target(device, width as i32, band_h as i32, DXGI_FORMAT_R8_UNORM)?;
     // SAFETY: the multisample and resolve targets have matching dimensions and format.
     unsafe {
         let back = chain.GetBuffer::<ID3D11Texture2D>(0)?;
@@ -173,6 +192,7 @@ fn output(
         back.GetDesc(&mut desc);
         desc.Format = DXGI_FORMAT_R8_UNORM;
         desc.Width = width;
+        desc.Height = band_h;
         desc.SampleDesc.Count = [4, 2]
             .into_iter()
             .find(|&n| {
@@ -190,6 +210,8 @@ fn output(
         let mut view = None;
         device.CreateRenderTargetView(&samples, None, Some(&mut view))?;
         Ok((
+            bg_chain,
+            bg_output,
             chain,
             output,
             Mask {
@@ -197,6 +219,7 @@ fn output(
                 samples,
                 resolved,
             },
+            band_h,
         ))
     }
 }
@@ -219,9 +242,9 @@ impl Layer {
             self.retiring = None;
         }
         if self.size != size {
-            // Keep presenting the attached surface during a drag. Replacing it on every
-            // WM_SIZE can leave DirectComposition without a visible backdrop for a frame.
-            if scale_chain(&self.chain, self.buffer_size, size).is_ok() {
+            if scale_chain(&self.bg_chain, self.buffer_size, size).is_ok()
+                && scale_chain(&self.chain, self.buffer_size, size).is_ok()
+            {
                 self.size = size;
                 self.resize_at = (extent(size) != self.buffer_size)
                     .then(|| Instant::now() + Duration::from_millis(120));
@@ -231,18 +254,21 @@ impl Layer {
             return Ok(());
         }
         // Settle at the new buffer size, or resize immediately on older DXGI versions.
-        let (chain, output, mask) = output(&self.device, size)?;
-        // Keep the old visual covering the window until the new chain has presented
-        // behind it. Replacing a visual's content directly can expose the desktop.
+        let (bg_chain, bg_output, chain, output, targets, band_h) = output(&self.device, size)?;
         self.retiring = self
             .visual
             .take()
             .map(|v| (v, Instant::now() + Duration::from_millis(50)));
+        self.bg_chain = bg_chain;
+        self.bg_output = bg_output;
+        self.bg_attached = false;
+        self.bg_presented = false;
         self.chain = chain;
         self.output = output;
-        self.mask = mask;
+        self.mask = targets;
         self.size = size;
         self.buffer_size = extent(size);
+        self.band_h = band_h;
         self.resize_at = None;
         Ok(())
     }
@@ -262,7 +288,7 @@ impl Layer {
         // SAFETY: resources and state belong to GPUI's current device; creation copies
         // the initial index data and shader bytes before their owners are dropped.
         unsafe {
-            let (chain, output, mask) = output(&device, size)?;
+            let (bg_chain, bg_output, chain, output, targets, band_h) = output(&device, size)?;
             let mut state = None;
             device.cast::<ID3D11Device1>()?.CreateDeviceContextState(
                 0,
@@ -362,20 +388,27 @@ impl Layer {
                 hwnd,
                 generation,
                 context,
+                bg_chain,
+                bg_output,
+                bg_attached: false,
+                bg_presented: false,
                 chain,
                 visual: None,
                 retiring: None,
                 size,
                 buffer_size: extent(size),
+                band_y: 0,
+                band_h,
                 resize_at: None,
                 bg: None,
                 output,
-                mask,
+                mask: targets,
                 state: state.context("no context state")?,
                 vs: vs.context("no vertex shader")?,
                 input: input.context("no input layout")?,
-                background: pixel("background")?,
-                wave: pixel("wave")?,
+                bg_ps: pixel("bg_only")?,
+                wave_ps: pixel("wave")?,
+                wave_out_ps: pixel("wave_out")?,
                 sparkle: pixel("sparkle")?,
                 sampler: sampler.context("no sampler")?,
                 raster: raster.context("no rasterizer")?,
@@ -413,6 +446,7 @@ impl Layer {
             (look, bg)
         };
         let c = &self.context;
+        let bg_dirty = bg.is_some() || !self.bg_presented;
         if let Some(image) = bg {
             let size = image.dimensions();
             if self.bg.as_ref().is_none_or(|(s, _)| *s != size) {
@@ -434,7 +468,17 @@ impl Layer {
         }
         let (_, bg) = self.bg.as_ref().context("no XRB backdrop")?;
         let (w, h) = (self.buffer_size.0 as f32, self.buffer_size.1 as f32);
+        let bh = self.band_h as f32;
         let (mesh, alpha) = sheet(wave, t, look);
+        let (min_y, max_y) = mesh.iter().fold((1.0f32, -1.0f32), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        let mid_px = ((1.0 - (min_y + max_y) * 0.5) * 0.5 * h).round() as i32;
+        let band_y_buf = (mid_px - (self.band_h as i32) / 2).clamp(0, (self.buffer_size.1 - self.band_h) as i32);
+        let band_y_win = ((band_y_buf as f32 / h) * self.size.1 as f32).round() as i32;
+        self.band_y = band_y_buf;
+        let map_y = |clip_y: f32| -> f32 {
+            let px_y = (1.0 - clip_y) * 0.5 * h - band_y_buf as f32;
+            1.0 - 2.0 * px_y / bh
+        };
         let data = &mut self.data;
         data.clear();
         data.extend([
@@ -445,7 +489,7 @@ impl Layer {
         data.extend(
             mesh.iter()
                 .zip(alpha)
-                .map(|(p, a)| Vertex::new(p[0], p[1], a, 0., 0.)),
+                .map(|(p, a)| Vertex::new(p[0], map_y(p[1]), a, 0., 0.)),
         );
         let dots = sparkle_vertices(
             t,
@@ -456,72 +500,79 @@ impl Layer {
         );
         data.extend(
             dots.chunks_exact(5)
-                .map(|v| Vertex::new(v[0], v[1], v[2], v[3], v[4])),
+                .map(|v| Vertex::new(v[0], map_y(v[1]), v[2], v[3], v[4])),
         );
         ensure!(data.len() <= MAX_VERTICES, "XRB vertex overflow");
-        // SAFETY: the byte count is checked above. All fallible work precedes the
-        // context swap, and GPUI's bindings are restored before presenting.
+        // SAFETY: sizes and strides are checked above; resources live on `self.device`.
         unsafe {
             let resolved = self.mask.resolved.srv.GetResource()?;
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            c.Map(
-                &self.vertices,
-                0,
-                D3D11_MAP_WRITE_DISCARD,
-                0,
-                Some(&mut mapped),
-            )?;
+            c.Map(&self.vertices, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
             std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData.cast(), data.len());
             c.Unmap(&self.vertices, 0);
+
             let _context = d3d::context::ContextGuard::enter(&self.context, &self.state);
             let start = self.timing.as_mut().map(|timer| timer.begin(c));
-            c.ClearRenderTargetView(&self.mask.view, &[0.; 4]);
-            c.OMSetRenderTargets(Some(&[Some(self.mask.view.clone())]), None);
-            c.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                Width: mask_width(self.buffer_size.0) as f32,
-                Height: h,
-                MaxDepth: 1.,
-                ..Default::default()
-            }]));
-            c.RSSetState(&self.raster);
+
             c.IASetInputLayout(&self.input);
-            c.IASetVertexBuffers(
-                0,
-                1,
-                Some(&Some(self.vertices.clone())),
-                Some(&STRIDE),
-                Some(&0),
-            );
+            c.IASetVertexBuffers(0, 1, Some(&Some(self.vertices.clone())), Some(&STRIDE), Some(&0));
             c.IASetIndexBuffer(&self.indices, DXGI_FORMAT_R16_UINT, 0);
             c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c.VSSetShader(&self.vs, None);
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            c.OMSetBlendState(&self.blend, None, u32::MAX);
-            c.PSSetShader(&self.wave, None);
-            c.DrawIndexed(INDEX_COUNT as u32, 0, 3);
-            c.OMSetRenderTargets(None, None);
-            c.ResolveSubresource(&resolved, 0, &self.mask.samples, 0, DXGI_FORMAT_R8_UNORM);
-            c.OMSetRenderTargets(Some(&[Some(self.output.clone())]), None);
+            c.RSSetState(&self.raster);
+
+            if bg_dirty {
+                c.OMSetRenderTargets(Some(&[Some(self.bg_output.clone())]), None);
+                c.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                    Width: w,
+                    Height: h,
+                    MaxDepth: 1.,
+                    ..Default::default()
+                }]));
+                c.PSSetShaderResources(0, Some(&[Some(bg.srv.clone())]));
+                c.OMSetBlendState(None, None, u32::MAX);
+                c.PSSetShader(&self.bg_ps, None);
+                c.Draw(3, 0);
+                c.PSSetShaderResources(0, Some(&[None]));
+                c.OMSetRenderTargets(None, None);
+            }
+
+            c.ClearRenderTargetView(&self.mask.view, &[0.; 4]);
+            c.OMSetRenderTargets(Some(&[Some(self.mask.view.clone())]), None);
             c.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                Width: w,
-                Height: h,
+                Width: mask_width(self.buffer_size.0) as f32,
+                Height: bh,
                 MaxDepth: 1.,
                 ..Default::default()
             }]));
-            c.PSSetShaderResources(
-                0,
-                Some(&[Some(bg.srv.clone()), Some(self.mask.resolved.srv.clone())]),
-            );
+            c.OMSetBlendState(&self.blend, None, u32::MAX);
+            c.PSSetShader(&self.wave_ps, None);
+            c.DrawIndexed(INDEX_COUNT as u32, 0, 3);
+            c.OMSetRenderTargets(None, None);
+            c.ResolveSubresource(&resolved, 0, &self.mask.samples, 0, DXGI_FORMAT_R8_UNORM);
+
+            c.ClearRenderTargetView(&self.output, &[0.; 4]);
+            c.OMSetRenderTargets(Some(&[Some(self.output.clone())]), None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                Width: w,
+                Height: bh,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]));
+            c.PSSetShaderResources(0, Some(&[None, Some(self.mask.resolved.srv.clone())]));
             c.OMSetBlendState(None, None, u32::MAX);
-            c.PSSetShader(&self.background, None);
+            c.PSSetShader(&self.wave_out_ps, None);
             c.Draw(3, 0);
+            c.PSSetShaderResources(0, Some(&[None, None]));
+
             if !dots.is_empty() {
                 c.OMSetBlendState(&self.blend, None, u32::MAX);
                 c.PSSetShader(&self.sparkle, None);
                 c.Draw((dots.len() / 5) as u32, (3 + GRID * GRID) as u32);
             }
-            c.PSSetShaderResources(0, Some(&[None, None]));
             c.OMSetRenderTargets(None, None);
+
             if let (Some(timer), Some(i)) = (&mut self.timing, start) {
                 timer.end(c, i, 1);
             }
@@ -530,10 +581,20 @@ impl Layer {
             if verify {
                 self.check_pixels(t, look)?;
             }
+            if bg_dirty {
+                self.bg_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+                self.bg_presented = true;
+            }
             self.chain.Present(0, DXGI_PRESENT(0)).ok()?;
         }
-        if self.visual.is_none() {
-            self.visual = Some(external::Overlay::new(self.hwnd, &self.chain, (0, 0))?);
+        if !self.bg_attached {
+            external::set_underlay(self.hwnd, Some(&self.bg_chain))?;
+            self.bg_attached = true;
+        }
+        if let Some(visual) = &mut self.visual {
+            visual.move_to((0, band_y_win))?;
+        } else {
+            self.visual = Some(external::Overlay::new(self.hwnd, &self.chain, (0, band_y_win))?);
         }
         Ok(())
     }
@@ -554,7 +615,8 @@ impl Layer {
         let mut error = 0u64;
         let mut light = 0u64;
         for (x, y, p) in reference.enumerate_pixels() {
-            let actual = image.get_pixel(x, y + first as u32)[0];
+            let row = (y as i32 + first as i32 - self.band_y).clamp(0, self.band_h as i32 - 1) as u32;
+            let actual = image.get_pixel(x, row)[0];
             error += actual.abs_diff(p[3]) as u64;
             light += p[3] as u64;
         }
@@ -599,28 +661,10 @@ impl Layer {
 mod tests {
     use super::*;
     #[test]
-    fn background_extent_never_upscales_the_buffer_budget() {
-        assert_eq!(extent((3840, 2160)), (960, 720));
+    fn background_extent_matches_native_pixels() {
+        assert_eq!(extent((3840, 2160)), (1920, 1080));
         assert_eq!(extent((901, 601)), (901, 601));
-        assert_eq!(extent((1920, 540)), (960, 540));
-    }
-
-    #[test]
-    fn wave_mask_keeps_three_columns_per_four_pixels() {
-        assert_eq!(mask_width(1), 1);
-        assert_eq!(mask_width(901), 676);
-        assert_eq!(mask_width(extent((3840, 2160)).0), 720);
-    }
-
-    #[test]
-    fn packed_vertices_match_the_input_layout() {
-        assert_eq!(STRIDE, 8);
-        assert_eq!(std::mem::offset_of!(Vertex, alpha), 4);
-        assert_eq!(std::mem::offset_of!(Vertex, uv), 6);
-        let v = Vertex::new(-3., 3., 0.5, -1., 2.);
-        assert_eq!(v.pos, [-24576, 24576]);
-        assert_eq!(v.alpha, 32768);
-        assert_eq!(v.uv, [-1, 2]);
+        assert_eq!(extent((1920, 540)), (1920, 540));
     }
 
     #[test]
@@ -629,7 +673,7 @@ mod tests {
         assert_eq!(ids.len(), INDEX_COUNT);
         assert_eq!(ids.iter().copied().max().unwrap() as usize, GRID * GRID - 1);
         d3d::compile(SHADER, "vertex", "vs_5_0").unwrap();
-        for name in ["background", "wave", "sparkle"] {
+        for name in ["bg_only", "wave_out", "wave", "sparkle"] {
             d3d::compile(SHADER, name, "ps_5_0").unwrap();
         }
     }

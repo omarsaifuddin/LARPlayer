@@ -143,21 +143,15 @@ fn washes_sampled(scene: &Scene, window: (f32, f32), size: (u32, u32), pad: u32)
 /// One wash's line in window space: the direction scaled for the window's aspect, the
 /// offset at its centre, and its colour.
 fn wash_lines(scene: &Scene, (w, h): (f32, f32)) -> Vec<(f32, f32, f32, Rgba)> {
+    let (w, h) = (w.max(1.), h.max(1.));
     scene
         .washes
         .iter()
         .filter(|wash| wash.color.a >= 0.004)
         .map(|wash| {
             let r = ((wash.angle % 360.) - 90.).to_radians();
-            let (mut dx, mut dy) = (r.cos(), r.sin());
-            if w > h {
-                dy *= h / w;
-            } else {
-                dx *= w / h;
-            }
-            let extent = if dx.abs() > dy.abs() { w } else { h };
-            let scale = (dx * dx + dy * dy).sqrt() * extent * wash.reach.max(1e-6);
-            (dx / scale, dy / scale, 0.5 / wash.reach.max(1e-6), wash.color)
+            let reach = wash.reach.max(1e-6);
+            (r.cos() / (w * reach), r.sin() / (h * reach), 0.5 / reach, wash.color)
         })
         .collect()
 }
@@ -207,7 +201,12 @@ pub fn backdrop_image(
         }
         let washes = washes_at(&lines, (px, py));
         let alpha = washes[3].clamp(0., 1.);
-        let q = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+        let dither = if strength > 0. || !lines.is_empty() {
+            tri_dither(x.saturating_sub(pad), y.saturating_sub(pad)) / 255.
+        } else {
+            0.
+        };
+        let q = |v: f32| ((v + dither).clamp(0., 1.) * 255.).round() as u8;
         image::Rgba([
             q(washes[2] + c[2] * (1. - alpha)),
             q(washes[1] + c[1] * (1. - alpha)),
@@ -215,6 +214,16 @@ pub fn backdrop_image(
             255,
         ])
     })
+}
+
+/// Deterministic zero-mean triangular dither in `[-0.85, +0.85]` LSBs to break 8-bit
+/// contour bands without introducing a regular Bayer grid when upscaled.
+fn tri_dither(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+    let a = ((h & 0xffff) as f32) / 65535.;
+    let b = (((h >> 16) & 0xffff) as f32) / 65535.;
+    (a + b - 1.) * 0.85
 }
 
 /// The XRB backdrop: a vertical gradient from `top` to `bottom` with each `(scene, opacity)`'s
@@ -483,6 +492,29 @@ mod tests {
         let half = xrb_backdrop_image((red, blue), &[(s, 0.5)], (100., 100.), (2, 10), true);
         let h = half.get_pixel(0, 5);
         assert!(left[1] > h[1] && h[1] > right[1], "half opacity lands in between: {left:?} {h:?} {right:?}");
+    }
+
+    #[test]
+    fn washes_sweep_smoothly_across_45_degrees() {
+        let mut s = scene(to_hsla([0.1, 0.4, 0.8]), 1);
+        for (i, w) in s.washes.iter_mut().enumerate() {
+            w.color.a = if i == 0 { 0.6 } else { 0. };
+            w.reach = 0.7;
+        }
+        let red = Rgba { r: 1., g: 0., b: 0., a: 1. };
+        let blue = Rgba { r: 0., g: 0., b: 1., a: 1. };
+        s.washes[0].angle = 44.5;
+        let a = backdrop_image(&s, (red, blue), 0.5, (1400., 700.), (70, 35), 0);
+        s.washes[0].angle = 45.5;
+        let b = backdrop_image(&s, (red, blue), 0.5, (1400., 700.), (70, 35), 0);
+        let max_diff = a
+            .pixels()
+            .zip(b.pixels())
+            .flat_map(|(p, q)| p.0.into_iter().zip(q.0))
+            .map(|(x, y)| x.abs_diff(y))
+            .max()
+            .unwrap();
+        assert!(max_diff <= 6, "no jump across 45 degrees: max channel diff {max_diff}");
     }
 
     #[test]
