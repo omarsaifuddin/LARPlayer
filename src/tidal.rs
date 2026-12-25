@@ -233,6 +233,8 @@ pub fn poll_auth(device: &DeviceAuth, cancelled: &std::sync::atomic::AtomicBool)
 
 fn agent() -> Result<ureq::Agent> {
     Ok(ureq::Agent::config_builder()
+        // The sizing workers can all leave a reusable connection to the same CDN host.
+        .max_idle_connections_per_host(SIZERS)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .timeout_per_read(Some(Duration::from_secs(30)))
@@ -715,11 +717,16 @@ fn sizes(agent: &ureq::Agent, urls: &[String]) -> Result<Vec<u64>> {
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
             .call()?;
-        response
+        let total = response
             .headers()
             .get("content-range")
             .and_then(|range| range.to_str().ok()?.rsplit_once('/')?.1.parse().ok())
-            .context("Tidal's media server gave no segment size")
+            .context("Tidal's media server gave no segment size")?;
+        // Reading the one-byte range to EOF lets ureq return the connection to its pool.
+        if response.status().as_u16() == 206 {
+            let _ = response.into_body().with_config().limit(1).read_to_vec();
+        }
+        Ok(total)
     };
     std::thread::scope(|scope| {
         let share = urls.len().div_ceil(SIZERS).max(1);
@@ -1413,6 +1420,47 @@ mod tests {
         assert!((seconds(whole) - 6.).abs() < 0.2, "{}", seconds(whole));
         assert!((seconds(ahead) - 2.).abs() < 0.2, "{}", seconds(ahead));
         assert!((seconds(back) - 5.).abs() < 0.2, "{}", seconds(back));
+    }
+
+    #[test]
+    fn segment_sizes_share_a_few_connections() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        const SEGMENTS: usize = 60;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let opened = connections.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let server = std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                opened.fetch_add(1, Ordering::SeqCst);
+                let mut out = connection.unwrap();
+                std::thread::spawn(move || {
+                    // One answer for each request, for as long as the client keeps asking.
+                    for line in BufReader::new(out.try_clone().unwrap()).lines() {
+                        let Ok(line) = line else { return };
+                        let answer = "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/1234\r\n\r\nx";
+                        if line.is_empty() && out.write_all(answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let urls: Vec<String> = (0..SEGMENTS).map(|n| format!("http://{address}/{n}.mp4")).collect();
+        let found = promptly(move || sizes(&agent().unwrap(), &urls).unwrap());
+        stop.store(true, Ordering::SeqCst);
+        TcpStream::connect(address).unwrap();
+        server.join().unwrap();
+        assert_eq!(found, [1234; SEGMENTS]);
+        let connections = connections.load(Ordering::SeqCst);
+        assert!(connections <= SIZERS, "{connections} connections for {SEGMENTS} segments");
     }
 
     #[test]
