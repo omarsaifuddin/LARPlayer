@@ -5,10 +5,9 @@
   </picture>
 </p>
 
-<h2 align="center">(Pronounced Lar-Player, or LARP Layer?)</h2> 
+<h2 align="center">Aesthetic LARPware For The New Age</h2> 
 
-A desktop music player in Rust and [GPUI](https://github.com/zed-industries/gpui) for your own
-files, Subsonic servers, or an external provider. Its
+A desktop music player in Rust and [GPUI](https://github.com/zed-industries/gpui) made for LARP. Supports local files, Subsonic, and external providers. Its
 behaviour follows [Lollypop](https://gitlab.gnome.org/World/lollypop) and [Sonora](https://github.com/sonorahq/sonora).
 
 ## Themes that follow the music
