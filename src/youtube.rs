@@ -38,6 +38,134 @@ pub fn validate_cookies(input: &str) -> Result<String> {
     Ok(pairs.join("; "))
 }
 
+/// One YouTube account or Brand channel reachable with a signed-in Google session.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Channel {
+    pub authuser: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<String>,
+    /// Key identifying this channel across account switchers (`page_id`, handle/email, or name).
+    pub key: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl Channel {
+    pub(crate) fn from_identity(authuser: usize, identity: ytmusic::Identity) -> Self {
+        let key = identity.key();
+        Self {
+            authuser,
+            page_id: identity.page_id,
+            key,
+            name: identity.profile.name,
+            detail: identity.profile.email,
+        }
+    }
+
+    pub(crate) fn is(&self, authuser: usize, page_id: Option<&str>) -> bool {
+        self.authuser == authuser && self.page_id.as_deref() == page_id
+    }
+
+    pub(crate) fn source_config(&self) -> SourceConfig {
+        let user = Some(self.key.as_str())
+            .filter(|k| !k.is_empty())
+            .or_else(|| self.detail.as_deref().filter(|d| !d.is_empty()))
+            .unwrap_or(&self.name);
+        SourceConfig::new(SourceKind::YouTube, SERVER, user, false).with_label(self.name.clone())
+    }
+}
+
+/// Credential payload stored for a signed-in YouTube Music source.
+/// Legacy raw `Cookie` headers still parse cleanly as `authuser = 0, page_id = None`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredSession {
+    pub cookies: String,
+    #[serde(default)]
+    pub authuser: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<Channel>,
+}
+
+impl StoredSession {
+    pub(crate) fn parse(secret: &str) -> Result<Self> {
+        let trimmed = secret.trim();
+        let mut session = if trimmed.starts_with('{') {
+            serde_json::from_str::<Self>(trimmed).context("parsing YouTube Music session")?
+        } else {
+            Self {
+                cookies: secret.to_owned(),
+                authuser: 0,
+                page_id: None,
+                channels: Vec::new(),
+            }
+        };
+        session.cookies = validate_cookies(&session.cookies)?;
+        Ok(session)
+    }
+
+    pub(crate) fn for_channel(cookies: String, channel: &Channel, channels: Vec<Channel>) -> Self {
+        Self {
+            cookies,
+            authuser: channel.authuser,
+            page_id: channel.page_id.clone(),
+            channels,
+        }
+    }
+
+    pub(crate) fn encode(&self) -> Result<String> {
+        serde_json::to_string(self).context("encoding YouTube Music session")
+    }
+}
+
+fn collect_channels(
+    index: usize,
+    identities: Vec<ytmusic::Identity>,
+    found: &mut Vec<Channel>,
+    seen: &mut std::collections::HashSet<String>,
+) -> bool {
+    let known = found.len();
+    for identity in identities {
+        if seen.insert(identity.key()) {
+            found.push(Channel::from_identity(index, identity));
+        }
+    }
+    found.len() > known
+}
+
+/// Discovers every YouTube account and Brand channel reachable by `cookies` (matching
+/// Sonora's `accounts::list` across `authuser = 0..8`).
+pub(crate) fn discover_channels(cookies: &str) -> Result<Vec<Channel>> {
+    let cookies = validate_cookies(cookies)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting channel discovery runtime")?;
+    runtime.block_on(async move {
+        const LIMIT: usize = 8;
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for index in 0..LIMIT {
+            let identities = match YtMusic::with_cookies(cookies.clone()).as_user(index).identities().await {
+                Ok(identities) => identities,
+                Err(error) if index == 0 => {
+                    return Err(error).context("reading YouTube Music channels");
+                }
+                Err(_) => break,
+            };
+            if !collect_channels(index, identities, &mut found, &mut seen) {
+                break;
+            }
+        }
+        if found.is_empty() {
+            bail!("Google did not return any YouTube Music channel for those cookies");
+        }
+        Ok(found)
+    })
+}
+
 pub struct YouTubeProvider {
     id: SourceId,
     name: String,
@@ -47,17 +175,21 @@ pub struct YouTubeProvider {
 }
 
 impl YouTubeProvider {
-    pub fn new(config: &SourceConfig, cookies: &str) -> Result<Self> {
-        let cookies = validate_cookies(cookies).context("reading YouTube Music cookies")?;
+    pub fn new(config: &SourceConfig, secret: &str) -> Result<Self> {
+        let session = StoredSession::parse(secret).context("reading YouTube Music cookies")?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .context("starting YouTube Music network runtime")?;
+        let mut api = YtMusic::with_cookies(session.cookies).as_user(session.authuser);
+        if let Some(page_id) = &session.page_id {
+            api = api.as_page(page_id);
+        }
         Ok(Self {
             id: config.id.clone(),
             name: config.name(),
-            api: Arc::new(YtMusic::with_cookies(cookies)),
+            api: Arc::new(api),
             runtime,
             http: ureq::Agent::new_with_defaults(),
         })
@@ -73,10 +205,6 @@ impl YouTubeProvider {
 
     fn yt_album(&self, album: YtAlbum) -> Album {
         map_album(&self.id, album)
-    }
-
-    pub(crate) fn profile(&self) -> Result<ytmusic::Profile> {
-        self.block(self.api.profile())
     }
 
     fn playlist_model(&self, playlist: ytmusic::Playlist) -> Playlist {
@@ -789,5 +917,95 @@ mod tests {
         assert!(check(206, Some("bytes 0-19/30")).is_err());
         assert!(check(206, Some("bytes 10-18/30")).is_err());
         assert!(check(206, Some("bytes 10-19/31")).is_err());
+    }
+
+    #[test]
+    fn stored_session_accepts_legacy_cookies_and_json_round_trip() {
+        let legacy = StoredSession::parse("VISITOR=abc; SAPISID=xyz").unwrap();
+        assert_eq!(legacy.cookies, "VISITOR=abc; SAPISID=xyz");
+        assert_eq!(legacy.authuser, 0);
+        assert_eq!(legacy.page_id, None);
+        assert!(legacy.channels.is_empty());
+
+        let parent = Channel {
+            authuser: 0,
+            page_id: None,
+            key: "@omar".into(),
+            name: "Omar".into(),
+            detail: Some("@omar".into()),
+        };
+        let brand = Channel {
+            authuser: 0,
+            page_id: Some("1029384756".into()),
+            key: "1029384756".into(),
+            name: "Late Night Mixes".into(),
+            detail: Some("@latenight".into()),
+        };
+        assert_ne!(parent.source_config().id, brand.source_config().id);
+        assert_eq!(brand.source_config().name(), "Late Night Mixes");
+
+        let encoded = StoredSession::for_channel(
+            "SAPISID=xyz".into(),
+            &brand,
+            vec![parent.clone(), brand.clone()],
+        )
+        .encode()
+        .unwrap();
+        let parsed = StoredSession::parse(&encoded).unwrap();
+        assert_eq!(parsed.authuser, 0);
+        assert_eq!(parsed.page_id.as_deref(), Some("1029384756"));
+        assert_eq!(parsed.channels, vec![parent, brand]);
+    }
+
+    #[test]
+    fn collect_channels_deduplicates_identities_across_authusers() {
+        let id = |name: &str, email: Option<&str>, page: Option<&str>| ytmusic::Identity {
+            profile: ytmusic::Profile {
+                name: name.into(),
+                email: email.map(str::to_owned),
+                thumbnails: Vec::new(),
+            },
+            page_id: page.map(str::to_owned),
+        };
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        assert!(collect_channels(
+            0,
+            vec![
+                id("Omar", Some("@omar"), None),
+                id("Brand", Some("@brand"), Some("p1")),
+            ],
+            &mut found,
+            &mut seen,
+        ));
+        // Duplicate batch across another authuser produces no new entries.
+        assert!(!collect_channels(
+            1,
+            vec![
+                id("Omar", Some("@omar"), None),
+                id("Brand", Some("@brand"), Some("p1")),
+            ],
+            &mut found,
+            &mut seen,
+        ));
+        // A second distinct Google account on authuser 1 is kept cleanly.
+        assert!(collect_channels(
+            1,
+            vec![id("Work", Some("work@example.com"), None)],
+            &mut found,
+            &mut seen,
+        ));
+        let summary: Vec<_> = found
+            .iter()
+            .map(|c| (c.authuser, c.page_id.as_deref(), c.name.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (0, None, "Omar"),
+                (0, Some("p1"), "Brand"),
+                (1, None, "Work"),
+            ]
+        );
     }
 }

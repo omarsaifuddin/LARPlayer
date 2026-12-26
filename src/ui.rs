@@ -1158,9 +1158,14 @@ struct SpotifyLogin {
     cancel: Arc<AtomicBool>,
 }
 
-/// Sign-in window for a YouTube Music Google account.
+/// Sign-in and channel selection state for a YouTube Music Google account.
 struct YouTubeLogin {
+    seq: u64,
     page: Option<webview::Page>,
+    cookies: Option<String>,
+    channels: Vec<crate::youtube::Channel>,
+    existing_source: Option<SourceId>,
+    active_channel: Option<(usize, Option<String>)>,
     error: Option<SharedString>,
     busy: bool,
 }
@@ -1723,6 +1728,7 @@ struct Main {
     tidal_login: Option<TidalLogin>,
     spotify_login: Option<SpotifyLogin>,
     youtube_login: Option<YouTubeLogin>,
+    youtube_login_seq: u64,
     /// Spotify's own player, once a song has needed it, and the screen that sets it up.
     soloist: Option<soloist::Soloist>,
     soloist_setup: Option<soloist::SoloistSetup>,
@@ -1948,6 +1954,7 @@ impl Main {
             tidal_login: None,
             spotify_login: None,
             youtube_login: None,
+            youtube_login_seq: 0,
             soloist: None,
             soloist_setup: None,
             remote: false,
@@ -2329,7 +2336,6 @@ impl Main {
                     let current = match config.kind {
                         crate::provider::SourceKind::Tidal => self.tidal_login.is_some(),
                         crate::provider::SourceKind::Spotify => self.spotify_login.is_some(),
-                        crate::provider::SourceKind::YouTube => self.youtube_login.is_some(),
                         _ => false,
                     };
                     if !current { return Err("Sign-in was cancelled".to_owned()); }
@@ -2339,7 +2345,6 @@ impl Main {
                     Ok(()) => {
                         self.tidal_login = None;
                         self.spotify_login = None;
-                        self.youtube_login = None;
                         self.connected(cx);
                     }
                     Err(error) => {
@@ -2348,10 +2353,6 @@ impl Main {
                             login.busy = false;
                         }
                         if let Some(login) = &mut self.spotify_login {
-                            login.error = Some(error.clone().into());
-                            login.busy = false;
-                        }
-                        if let Some(login) = &mut self.youtube_login {
                             login.error = Some(error.into());
                             login.busy = false;
                         }
@@ -2368,10 +2369,6 @@ impl Main {
                 }
                 if let Some(login) = &mut self.spotify_login {
                     login.error = Some("the Spotify sign-in stopped".into());
-                    login.busy = false;
-                }
-                if let Some(login) = &mut self.youtube_login {
-                    login.error = Some("the YouTube Music sign-in stopped".into());
                     login.busy = false;
                 }
                 cx.notify();
@@ -2425,14 +2422,22 @@ impl Main {
         });
     }
 
-    /// Opens Sonora's native ephemeral WebView for Google sign-in. The window must be
-    /// created and polled on GPUI's main thread; profile validation runs on a worker.
+    /// Opens Sonora's native ephemeral WebView for Google sign-in, then discovers the
+    /// account's YouTube channels so the listener can pick a parent or Brand channel.
     fn start_youtube_login(&mut self, cx: &mut Context<Self>) {
+        self.close_source_menu();
         self.discard_login();
         self.login = None;
         self.welcome = false;
+        self.youtube_login_seq += 1;
+        let seq = self.youtube_login_seq;
         self.youtube_login = Some(YouTubeLogin {
+            seq,
             page: None,
+            cookies: None,
+            channels: Vec::new(),
+            existing_source: None,
+            active_channel: None,
             error: None,
             busy: true,
         });
@@ -2464,64 +2469,238 @@ impl Main {
         cx.notify();
     }
 
-    fn poll_youtube_login(&mut self, cx: &mut Context<Self>) {
-        let Some(login) = &mut self.youtube_login else {
+    /// Opens the YouTube channel chooser for an already signed-in source so the listener can
+    /// switch between parent and Brand channels without re-opening Google's login window.
+    fn start_youtube_channel_switch(&mut self, source_id: SourceId, cx: &mut Context<Self>) {
+        let Some(config) = self.sources.config_for(&source_id).cloned() else {
             return;
         };
-        let Some(page) = &mut login.page else { return };
-        match page.poll() {
+        self.close_source_menu();
+        self.discard_login();
+        self.login = None;
+        self.welcome = false;
+        self.youtube_login_seq += 1;
+        let seq = self.youtube_login_seq;
+        self.youtube_login = Some(YouTubeLogin {
+            seq,
+            page: None,
+            cookies: None,
+            channels: Vec::new(),
+            existing_source: Some(source_id),
+            active_channel: None,
+            error: None,
+            busy: true,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let secret = config.secret()?;
+                    let session = crate::youtube::StoredSession::parse(&secret)?;
+                    let channels = match crate::youtube::discover_channels(&session.cookies) {
+                        Ok(channels) => channels,
+                        Err(_) if !session.channels.is_empty() => session.channels,
+                        Err(error) => return Err(error),
+                    };
+                    anyhow::Ok((
+                        session.cookies,
+                        channels,
+                        (session.authuser, session.page_id),
+                    ))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(login) = this.youtube_login.as_mut().filter(|l| l.seq == seq) else {
+                    return;
+                };
+                login.busy = false;
+                match loaded {
+                    Ok((cookies, channels, active)) => {
+                        login.cookies = Some(cookies);
+                        login.channels = channels;
+                        login.active_channel = Some(active);
+                    }
+                    Err(error) => {
+                        login.error = Some(format!("{error:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn poll_youtube_login(&mut self, cx: &mut Context<Self>) {
+        let (seq, polled) = {
+            let Some(login) = &mut self.youtube_login else {
+                return;
+            };
+            let Some(page) = &mut login.page else {
+                return;
+            };
+            (login.seq, page.poll())
+        };
+        match polled {
             webview::Poll::Pending => {}
             webview::Poll::Closed => {
-                login.page = None;
-                login.error =
-                    Some("Sign-in window closed before Google finished signing in.".into());
-                cx.notify();
+                if let Some(login) = &mut self.youtube_login {
+                    login.page = None;
+                    login.error =
+                        Some("Sign-in window closed before Google finished signing in.".into());
+                    cx.notify();
+                }
             }
             webview::Poll::Cookies(cookies) => {
-                login.page = None;
-                login.busy = true;
                 let cookies = match crate::youtube::validate_cookies(&cookies) {
                     Ok(cookies) => cookies,
                     Err(error) => {
-                        login.error = Some(format!("Sign-in failed: {error:#}").into());
-                        login.busy = false;
-                        cx.notify();
+                        if let Some(login) = &mut self.youtube_login {
+                            login.page = None;
+                            login.error = Some(format!("Sign-in failed: {error:#}").into());
+                            login.busy = false;
+                            cx.notify();
+                        }
                         return;
                     }
                 };
-                let (sender, receiver) = std::sync::mpsc::channel();
-                self.login_poll = Some(receiver);
-                std::thread::spawn(move || {
-                    let result = (|| -> Result<_> {
-                        let provider_config = crate::config::SourceConfig::new(
-                            crate::provider::SourceKind::YouTube,
-                            crate::youtube::SERVER,
-                            "",
-                            false,
-                        );
-                        let provider =
-                            crate::youtube::YouTubeProvider::new(&provider_config, &cookies)?;
-                        let profile = provider.profile()?;
-                        let user = profile
-                            .email
-                            .as_deref()
-                            .filter(|email| !email.is_empty())
-                            .unwrap_or(&profile.name);
-                        let mut config = crate::config::SourceConfig::new(
-                            crate::provider::SourceKind::YouTube,
-                            crate::youtube::SERVER,
-                            user,
-                            false,
-                        );
-                        config = config.with_label(profile.name);
-                        Ok((config, cookies))
-                    })()
-                    .map_err(|error| format!("{error:#}"));
-                    sender.send(result).ok();
-                });
+                if let Some(login) = &mut self.youtube_login {
+                    login.page = None;
+                    login.busy = true;
+                    login.error = None;
+                }
                 cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let discovered = cx
+                        .background_spawn(async move {
+                            crate::youtube::discover_channels(&cookies).map(|ch| (cookies, ch))
+                        })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        let Some(login) = this.youtube_login.as_mut().filter(|l| l.seq == seq) else {
+                            return;
+                        };
+                        match discovered {
+                            Ok((cookies, channels)) => {
+                                let single = channels.len() == 1 && login.existing_source.is_none();
+                                let first = channels[0].clone();
+                                login.cookies = Some(cookies);
+                                login.channels = channels;
+                                if single {
+                                    this.finish_youtube_channel(first, cx);
+                                } else {
+                                    login.busy = false;
+                                    cx.notify();
+                                }
+                            }
+                            Err(error) => {
+                                login.busy = false;
+                                login.error = Some(format!("{error:#}").into());
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
             }
         }
+    }
+
+    fn finish_youtube_channel(&mut self, channel: crate::youtube::Channel, cx: &mut Context<Self>) {
+        let Some(login) = &mut self.youtube_login else {
+            return;
+        };
+        let Some(cookies) = login.cookies.clone() else {
+            login.error = Some("Sign-in cookies are missing; cancel and try again.".into());
+            login.busy = false;
+            cx.notify();
+            return;
+        };
+        let seq = login.seq;
+        let channels = login.channels.clone();
+        let existing = login.existing_source.clone();
+        let session = crate::youtube::StoredSession::for_channel(cookies, &channel, channels);
+        let secret = match session.encode() {
+            Ok(secret) => secret,
+            Err(error) => {
+                login.error = Some(format!("{error:#}").into());
+                login.busy = false;
+                cx.notify();
+                return;
+            }
+        };
+        let verify_config = existing
+            .as_ref()
+            .and_then(|id| self.sources.config_for(id).cloned())
+            .map(|c| c.with_label(channel.name.clone()))
+            .unwrap_or_else(|| channel.source_config());
+        login.busy = true;
+        login.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let verified = {
+                let config = verify_config.clone();
+                let secret = secret.clone();
+                cx.background_spawn(async move {
+                    let provider = crate::youtube::YouTubeProvider::new(&config, &secret)?;
+                    provider.ping()
+                })
+                .await
+            };
+            this.update(cx, |this, cx| {
+                let Some(login) = this.youtube_login.as_mut().filter(|l| l.seq == seq) else {
+                    return;
+                };
+                if let Err(error) = verified {
+                    login.busy = false;
+                    login.error = Some(format!("{error:#}").into());
+                    cx.notify();
+                    return;
+                }
+                if let Some(id) = existing {
+                    match this.sources.switch_youtube_channel(&id, channel.name, secret) {
+                        Ok(()) => {
+                            this.youtube_login = None;
+                            this.source_epoch += 1;
+                            this.saved_results = None;
+                            this.clear_playlist_actions();
+                            this.history.remove(&id);
+                            this.home_cache.remove(&id);
+                            this.shelf_scrolls.clear();
+                            this.list = List::Albums(Vec::new());
+                            this.detail = Detail::Empty;
+                            this.clear_covers(cx);
+                            this.select(this.view, cx);
+                            cx.notify();
+                        }
+                        Err(error) => {
+                            if let Some(login) = this.youtube_login.as_mut().filter(|l| l.seq == seq) {
+                                login.busy = false;
+                                login.error = Some(format!("{error:#}").into());
+                                cx.notify();
+                            }
+                        }
+                    }
+                } else {
+                    match this.sources.accept_login(verify_config, secret) {
+                        Ok(()) => {
+                            this.youtube_login = None;
+                            this.connected(cx);
+                        }
+                        Err(error) => {
+                            if let Some(login) = this.youtube_login.as_mut().filter(|l| l.seq == seq) {
+                                login.busy = false;
+                                login.error = Some(format!("{error:#}").into());
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn cancel_youtube_login(&mut self, cx: &mut Context<Self>) {
@@ -2537,6 +2716,31 @@ impl Main {
     fn youtube_login_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(login) = &self.youtube_login else {
             return div().into_any_element();
+        };
+        let switching = login.existing_source.is_some();
+        let choosing = !login.channels.is_empty();
+        let busy = login.busy;
+        let title = if choosing {
+            "Choose a YouTube Music channel"
+        } else if switching {
+            "Switch YouTube Music channel"
+        } else {
+            "Sign in to YouTube Music"
+        };
+        let subtitle = if choosing {
+            if busy {
+                "Connecting to the selected channel…"
+            } else {
+                "Choose which channel or Brand Account to use with this library."
+            }
+        } else if busy {
+            if switching {
+                "Loading your YouTube Music channels…"
+            } else {
+                "Checking your Google account channels…"
+            }
+        } else {
+            "Complete sign-in in the Google window."
         };
         div()
             .flex_1()
@@ -2558,13 +2762,75 @@ impl Main {
                         div()
                             .text_2xl()
                             .font_weight(weight(FontWeight::BOLD, true))
-                            .child("Sign in to YouTube Music"),
+                            .child(title),
                     )
-                    .child(div().text_color(dim()).child(if login.busy {
-                        "Checking your Google account…"
-                    } else {
-                        "Complete sign-in in the Google window."
-                    }))
+                    .child(div().text_color(dim()).child(subtitle))
+                    .when(choosing, |d| {
+                        d.child(
+                            div()
+                                .id("youtube-channels")
+                                .max_h(px(320.))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(login.channels.iter().enumerate().map(|(ix, channel)| {
+                                    let active = login
+                                        .active_channel
+                                        .as_ref()
+                                        .is_some_and(|(u, p)| channel.is(*u, p.as_deref()));
+                                    let picked = channel.clone();
+                                    div()
+                                        .id(("yt-channel", ix))
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(glass())
+                                        .when(busy, |row| row.opacity(0.6))
+                                        .when(!busy, |row| {
+                                            row.cursor_pointer()
+                                                .hover(|s| s.bg(glass_hover()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.finish_youtube_channel(picked.clone(), cx);
+                                                }))
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .flex()
+                                                .flex_col()
+                                                .child(
+                                                    div()
+                                                        .font_weight(weight(FontWeight::SEMIBOLD, true))
+                                                        .truncate()
+                                                        .when(active, |t| t.text_color(self.accent))
+                                                        .child(channel.name.clone()),
+                                                )
+                                                .when_some(channel.detail.clone(), |col, detail| {
+                                                    col.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(dim())
+                                                            .truncate()
+                                                            .child(detail),
+                                                    )
+                                                }),
+                                        )
+                                        .when(active, |row| {
+                                            row.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(self.accent)
+                                                    .child("Current"),
+                                            )
+                                        })
+                                })),
+                        )
+                    })
                     .when_some(login.error.clone(), |d, error| {
                         d.child(div().text_color(self.accent).child(error))
                     })
@@ -7513,6 +7779,11 @@ impl Main {
         let spotify = self.sources.active().filter(|p| {
             p.kind() == crate::provider::SourceKind::Spotify && crate::soloist::supported()
         });
+        let youtube = self
+            .sources
+            .active()
+            .filter(|p| p.kind() == crate::provider::SourceKind::YouTube)
+            .map(|p| p.id().clone());
         let refresh_label = if self.sources.active().is_some_and(|p| p.kind() == crate::provider::SourceKind::Subsonic) {
             "Refresh library"
         } else {
@@ -7570,6 +7841,22 @@ impl Main {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.close_source_menu();
                             this.show_soloist_setup(spotify.id().clone(), window, cx);
+                        })),
+                )
+            })
+            .when_some(youtube, |d, youtube| {
+                d.child(
+                    div()
+                        .id("source-youtube-channel")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(glass()))
+                        .child("Switch channel…")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.start_youtube_channel_switch(youtube.clone(), cx);
                         })),
                 )
             })

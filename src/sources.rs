@@ -123,6 +123,10 @@ impl Sources {
         self.providers.get(id).cloned()
     }
 
+    pub fn config_for(&self, id: &SourceId) -> Option<&SourceConfig> {
+        self.config.source(id)
+    }
+
     pub fn local_root(&self, id: &SourceId) -> Option<&str> {
         self.config.source(id)
             .filter(|source| source.kind == SourceKind::Local)
@@ -247,6 +251,28 @@ impl Sources {
         self.problems.remove(&config.id);
         self.active = Some(config.id);
         Ok(provider)
+    }
+
+    /// Updates an existing YouTube Music source to point at another channel under the same login.
+    pub fn switch_youtube_channel(
+        &mut self,
+        id: &SourceId,
+        label: String,
+        secret: String,
+    ) -> Result<()> {
+        let mut config = self
+            .config
+            .source(id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("That YouTube Music source was removed"))?;
+        anyhow::ensure!(
+            config.kind == SourceKind::YouTube,
+            "Only YouTube Music sources can switch channels"
+        );
+        config.label = Some(label);
+        let provider = build_provider(&config, &secret)?;
+        self.persist_login(config, &secret, provider)?;
+        Ok(())
     }
 
     /// Removes a source and its secret; the next available source becomes active at runtime.
