@@ -8,7 +8,7 @@
 <h2 align="center">(Pronounced Lar-Player, or LARP Layer?)</h2> 
 
 A desktop music player in Rust and [GPUI](https://github.com/zed-industries/gpui) for your own
-files, Navidrome and other Subsonic/OpenSubsonic servers, Tidal, Spotify and YouTube Music. Its
+files, Subsonic servers, or an external provider. Its
 behaviour follows [Lollypop](https://gitlab.gnome.org/World/lollypop) and [Sonora](https://github.com/sonorahq/sonora).
 
 ## Themes that follow the music
@@ -34,17 +34,20 @@ and Album colours go grey along with it:
 
 LARPlayer isn't made, endorsed or supported by Spotify, Tidal, Google or any other company named
 here, and it isn't one of their partner apps. It talks to their services the way their own apps
-do, and signs in to Spotify and Tidal with those apps' own client IDs. So:
+do, and signs in to Spotify and Tidal with those apps' own client IDs. 
 
-- **You need your own account.** Playing music needs Spotify Premium or a paid Tidal plan, and
+That being said:
+
+- **You need a subscription.** Playing music needs Spotify Premium or a paid Tidal plan, and
   LARPlayer plays only what that plan includes.
 - **It can stop working at any time**, when a service changes something or blocks it.
 - **It may go against a service's terms**, and a service can act against an account over that.
   Read the terms and decide for yourself: you use LARPlayer at your own risk.
 
-LARPlayer comes with no warranty, and its authors accept no liability for what comes of using it,
+LARPlayer comes with NO warranty, and its authors accept no liability for what comes of using it,
 as far as the law allows (sections 15 and 16 of the [licence](COPYING)). Product names and
-trademarks belong to their owners.
+trademarks belong to their owners. If you have ideas for a feature or feedback, please feel free
+to create an issue on this repo or contact via email.
 
 ## What leaves your computer
 
@@ -116,7 +119,7 @@ seconds. Settings → Shortcuts keeps your custom bindings.
 
 ## Use
 
-Run `LARPlayer` and sign in to your server; to just look around, use Navidrome's public demo
+Run `LARPlayer` and sign in to your server. To simply browse and look around, use Navidrome's public demo
 (`demo.navidrome.org`, user `demo`, password `demo`). The same works from a terminal:
 
 ```sh
@@ -138,7 +141,7 @@ account's queued tracks and credentials. If `config.json` is ever damaged, LARPl
 accounts it can still read, and a copy of the damaged file beside it.
 
 If Spotify won't let your account play in other apps, LARPlayer offers to use Soloist, Spotify's
-own background player, when you play a song. It needs Spotify Premium and a key you get from
+own background player. It needs Spotify Premium and a key you get from
 [Spotify's site](https://developer.spotify.com/dashboard/soloist). Soloist keeps the key and its
 sign-in in its own folder (`%LOCALAPPDATA%\LARPlayer\soloist` on Windows), and choosing **Spotify's
 own player… → Stop using Soloist** in the source menu deletes them.
@@ -166,7 +169,7 @@ cargo test -- --ignored     # the live services; some need your own signed-in ac
 
 ## Credits
 
-LARPlayer stands on other people's work:
+LARPlayer builds on some other people's awesome works:
 
 - [LiquidGlass](https://github.com/ybouane/liquidglass) by ybouane (MIT) is the glass in the Aero
   theme: its own shaders, running unchanged.
