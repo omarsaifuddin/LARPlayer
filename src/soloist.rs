@@ -821,14 +821,30 @@ async fn drive(shared: &Shared, program: &Path, data: &Path, sign_in: SignIn) ->
     // Held here: waiting for the program would close it, which ends the program.
     #[cfg(unix)]
     let _leash = child.stdin.take();
-    let log = listen(child.stdout.take().context(GONE)?);
+    let log = listen(child.stdout.take().context(GONE)?, child.stderr.take().context(GONE)?);
     let opened = tokio::select! {
         opened = tokio::time::timeout(START, open(data)) => opened,
         status = child.wait() => bail!("Spotify's player stopped as it started ({})", status?),
-        () = closed(shared) => return Ok(()),
+        () = closed(shared) => {
+            #[cfg(unix)]
+            stop(_leash, &mut child).await;
+            return Ok(());
+        }
     };
-    let socket = opened.context("Spotify's player took too long to start")??;
-    talk(shared, socket, log, data, sign_in).await
+    let ended = match opened.context("Spotify's player took too long to start") {
+        Ok(Ok(socket)) => talk(shared, socket, log, data, sign_in).await,
+        Ok(Err(error)) | Err(error) => Err(error),
+    };
+    #[cfg(unix)]
+    stop(_leash, &mut child).await;
+    ended
+}
+
+/// Closes the leash and gives Soloist a moment to exit cleanly and release its lock.
+#[cfg(unix)]
+async fn stop(leash: Option<tokio::process::ChildStdin>, child: &mut Child) {
+    drop(leash);
+    tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok();
 }
 
 /// Waits until LARPlayer has no more use for the program.
@@ -945,10 +961,19 @@ impl Said {
     }
 }
 
-/// Reads the program's log, which it'd wait on if nobody did. Nothing else in it is kept: it
-/// lists the computer's network addresses.
-fn listen(log: impl AsyncRead + Send + Unpin + 'static) -> mpsc::UnboundedReceiver<Said> {
+/// Reads the program's logs from both stdout and stderr, which it'd wait on if nobody did.
+/// Nothing else in them is kept: they list the computer's network addresses.
+fn listen(
+    stdout: impl AsyncRead + Send + Unpin + 'static,
+    stderr: impl AsyncRead + Send + Unpin + 'static,
+) -> mpsc::UnboundedReceiver<Said> {
     let (tell, said) = mpsc::unbounded_channel();
+    drain(stdout, tell.clone());
+    drain(stderr, tell);
+    said
+}
+
+fn drain(log: impl AsyncRead + Send + Unpin + 'static, tell: mpsc::UnboundedSender<Said>) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(log).split(b'\n');
         while let Ok(Some(line)) = lines.next_segment().await {
@@ -957,7 +982,6 @@ fn listen(log: impl AsyncRead + Send + Unpin + 'static) -> mpsc::UnboundedReceiv
             }
         }
     });
-    said
 }
 
 fn launch(program: &Path, data: &Path, volume: u8) -> Result<Child> {
@@ -975,7 +999,7 @@ fn launch(program: &Path, data: &Path, volume: u8) -> Result<Child> {
         .arg("--cache-dir")
         .arg(data.join("cache"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     Command::from(command)
         .kill_on_drop(true)
         .spawn()
@@ -988,7 +1012,7 @@ fn launch(program: &Path, data: &Path, volume: u8) -> Result<Child> {
 fn leashed(program: &Path) -> std::process::Command {
     const LEASH: &str = r#"exec 3<&0
 "$@" </dev/null 3<&- & player=$!
-(read -r _ <&3; kill $player) & watch=$!
+(read -r _ <&3; kill $player) >/dev/null 2>&1 & watch=$!
 wait $player; code=$?
 kill $watch 2>/dev/null
 exit $code"#;
@@ -1865,6 +1889,32 @@ mod tests {
         assert_eq!(read("No session to restore"), Some(Said::NoSession));
         assert_eq!(read("login failed: BadCredentials"), Some(Said::Refused));
         assert_eq!(read("Restoring session from store"), None);
+    }
+
+    #[tokio::test]
+    async fn listens_to_both_stdout_and_stderr() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let (mut out_tx, out_rx) = tokio::io::duplex(256);
+        let (mut err_tx, err_rx) = tokio::io::duplex(256);
+        let mut said = listen(out_rx, err_rx);
+        err_tx.write_all(b"06:46:11.317 I [f:338] No session to restore\n").await.unwrap();
+        err_tx
+            .write_all(b"06:46:11.317 I [f:52] Started ZeroConf service on port 50359 path /zc\n")
+            .await
+            .unwrap();
+        out_tx.write_all(b"06:46:12.000 E [f:99] login failed: BadCredentials\n").await.unwrap();
+        drop(out_tx);
+        drop(err_tx);
+
+        let mut seen = Vec::new();
+        while let Some(item) = said.recv().await {
+            seen.push(item);
+        }
+        assert!(seen.contains(&Said::NoSession));
+        assert!(seen.contains(&Said::Port(50359)));
+        assert!(seen.contains(&Said::Refused));
+        assert_eq!(seen.len(), 3);
     }
 
     /// Run with `LARPLAYER_CONFIG_DIR` set to an empty folder.
