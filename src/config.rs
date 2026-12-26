@@ -173,15 +173,19 @@ const OLD_NAME: &str = "candycane";
 
 /// Windows Credential Manager takes 2560 bytes of UTF-16 an entry, less than a Tidal session or
 /// a set of YouTube cookies can need, so a longer secret is kept in pieces of this many units.
+#[cfg(any(not(target_os = "macos"), test))]
 const PIECE: usize = 1200;
 /// What the main entry holds when the secret is in pieces, followed by how many there are.
+#[cfg(not(target_os = "macos"))]
 const PIECES: &str = "larplayer-pieces:";
 
+#[cfg(not(target_os = "macos"))]
 fn piece_key(key: &str, n: usize) -> String {
     format!("{key}#{n}")
 }
 
 /// Cuts a secret between characters, into pieces of at most `PIECE` UTF-16 units.
+#[cfg(any(not(target_os = "macos"), test))]
 fn pieces(secret: &str) -> Vec<&str> {
     let (mut cut, mut start, mut units) = (Vec::new(), 0, 0);
     for (at, char) in secret.char_indices() {
@@ -197,6 +201,7 @@ fn pieces(secret: &str) -> Vec<&str> {
 
 // ponytail: replacing a secret in pieces isn't atomic, so quitting halfway means signing in
 // again; write each generation under its own keys if that ever happens.
+#[cfg(not(target_os = "macos"))]
 fn keyring_set(service: &str, key: &str, secret: &str) -> Result<()> {
     let cut = if cfg!(windows) {
         pieces(secret)
@@ -217,6 +222,7 @@ fn keyring_set(service: &str, key: &str, secret: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn keyring_read(service: &str, key: &str) -> Result<String> {
     let head = keyring::Entry::new(service, key)?.get_password()?;
     let Some(count) = head
@@ -231,6 +237,7 @@ fn keyring_read(service: &str, key: &str) -> Result<String> {
 }
 
 /// Deletes the pieces from `from` on, up to the first that isn't there.
+#[cfg(not(target_os = "macos"))]
 fn forget_pieces(service: &str, key: &str, from: usize) {
     if cfg!(windows) {
         for n in from.. {
@@ -244,6 +251,7 @@ fn forget_pieces(service: &str, key: &str, from: usize) {
 }
 
 /// A saved password, moved over from under the app's old name the first time it's read.
+#[cfg(not(target_os = "macos"))]
 fn keyring_get(key: &str) -> Result<String> {
     if let Ok(secret) = keyring_read(KEYRING, key) {
         return Ok(secret);
@@ -255,6 +263,7 @@ fn keyring_get(key: &str) -> Result<String> {
 }
 
 /// Forgets a password under both names.
+#[cfg(not(target_os = "macos"))]
 fn keyring_forget(key: &str) {
     for service in [KEYRING, OLD_NAME] {
         if let Ok(entry) = keyring::Entry::new(service, key) {
@@ -262,6 +271,173 @@ fn keyring_forget(key: &str) {
         }
         forget_pieces(service, key, 0);
     }
+}
+
+/// On macOS, Keychain ACL prompts are per-item, so ad-hoc builds used to prompt once for every
+/// configured account. Keeping all accounts in a single Keychain item (cached in memory for the
+/// process) reduces that to a single prompt across all sources while automatically migrating any
+/// existing per-source items.
+#[cfg(any(target_os = "macos", test))]
+mod mac_vault {
+    use super::*;
+    use std::sync::{Mutex, PoisonError};
+
+    pub const ACCOUNT: &str = "credentials";
+
+    pub trait Store {
+        fn read(&self, service: &str, key: &str) -> Result<Option<String>>;
+        fn write(&self, service: &str, key: &str, value: &str) -> Result<()>;
+        fn delete(&self, service: &str, key: &str);
+    }
+
+    pub struct Vault<S> {
+        store: S,
+        cache: Mutex<Option<HashMap<String, String>>>,
+    }
+
+    impl<S: Store> Vault<S> {
+        pub const fn new(store: S) -> Self {
+            Self {
+                store,
+                cache: Mutex::new(None),
+            }
+        }
+
+        fn load<'a>(
+            &self,
+            cache: &'a mut Option<HashMap<String, String>>,
+        ) -> Result<&'a mut HashMap<String, String>> {
+            if cache.is_none() {
+                let map = match self.store.read(KEYRING, ACCOUNT)? {
+                    Some(raw) => serde_json::from_str::<HashMap<String, String>>(&raw)
+                        .context("reading Keychain credential vault")?,
+                    None => HashMap::new(),
+                };
+                *cache = Some(map);
+            }
+            Ok(cache.as_mut().expect("initialized above"))
+        }
+
+        pub fn get(&self, key: &str) -> Result<String> {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let map = self.load(&mut cache)?;
+            if let Some(secret) = map.get(key) {
+                return Ok(secret.clone());
+            }
+            // Migrate an existing per-source Keychain item into the single vault item.
+            let secret = match self.store.read(KEYRING, key)? {
+                Some(secret) => secret,
+                None => self
+                    .store
+                    .read(OLD_NAME, key)?
+                    .context("no saved password")?,
+            };
+            map.insert(key.to_owned(), secret.clone());
+            let written = serde_json::to_string(map)
+                .map_err(anyhow::Error::from)
+                .and_then(|json| self.store.write(KEYRING, ACCOUNT, &json));
+            match written {
+                Ok(()) => {
+                    self.store.delete(KEYRING, key);
+                    self.store.delete(OLD_NAME, key);
+                }
+                Err(err) => {
+                    map.remove(key);
+                    eprintln!("LARPlayer: could not migrate credential into Keychain vault: {err:#}");
+                }
+            }
+            Ok(secret)
+        }
+
+        pub fn set(&self, key: &str, secret: &str) -> Result<()> {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let map = self.load(&mut cache)?;
+            let previous = map.insert(key.to_owned(), secret.to_owned());
+            let json = match serde_json::to_string(map) {
+                Ok(json) => json,
+                Err(err) => {
+                    restore(map, key, previous);
+                    return Err(err.into());
+                }
+            };
+            if let Err(err) = self.store.write(KEYRING, ACCOUNT, &json) {
+                restore(map, key, previous);
+                return Err(err);
+            }
+            self.store.delete(KEYRING, key);
+            self.store.delete(OLD_NAME, key);
+            Ok(())
+        }
+
+        pub fn forget(&self, key: &str) {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Ok(map) = self.load(&mut cache)
+                && map.remove(key).is_some()
+            {
+                if map.is_empty() {
+                    self.store.delete(KEYRING, ACCOUNT);
+                } else if let Ok(json) = serde_json::to_string(map) {
+                    let _ = self.store.write(KEYRING, ACCOUNT, &json);
+                }
+            }
+            self.store.delete(KEYRING, key);
+            self.store.delete(OLD_NAME, key);
+        }
+    }
+
+    fn restore(map: &mut HashMap<String, String>, key: &str, previous: Option<String>) {
+        match previous {
+            Some(old) => {
+                map.insert(key.to_owned(), old);
+            }
+            None => {
+                map.remove(key);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub struct KeychainStore;
+
+    #[cfg(target_os = "macos")]
+    impl Store for KeychainStore {
+        fn read(&self, service: &str, key: &str) -> Result<Option<String>> {
+            match keyring::Entry::new(service, key)?.get_password() {
+                Ok(secret) => Ok(Some(secret)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(err) => Err(err.into()),
+            }
+        }
+
+        fn write(&self, service: &str, key: &str, value: &str) -> Result<()> {
+            keyring::Entry::new(service, key)?.set_password(value)?;
+            Ok(())
+        }
+
+        fn delete(&self, service: &str, key: &str) {
+            if let Ok(entry) = keyring::Entry::new(service, key) {
+                entry.delete_credential().ok();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub static VAULT: Vault<KeychainStore> = Vault::new(KeychainStore);
+}
+
+#[cfg(target_os = "macos")]
+fn keyring_set(_service: &str, key: &str, secret: &str) -> Result<()> {
+    mac_vault::VAULT.set(key, secret)
+}
+
+#[cfg(target_os = "macos")]
+fn keyring_get(key: &str) -> Result<String> {
+    mac_vault::VAULT.get(key)
+}
+
+#[cfg(target_os = "macos")]
+fn keyring_forget(key: &str) {
+    mac_vault::VAULT.forget(key);
 }
 
 /// The development secret file, used while `LARPLAYER_DEV_SECRETS` is set so a rebuild
@@ -472,6 +648,138 @@ mod sources_config_tests {
         assert!(cut.iter().all(|p| p.encode_utf16().count() <= PIECE));
         assert_eq!(cut.concat(), secret);
         assert_eq!(pieces(""), [""]);
+    }
+
+    #[derive(Default)]
+    struct MemoryStore {
+        items: std::sync::Mutex<HashMap<(String, String), String>>,
+        reads: std::sync::Mutex<Vec<(String, String)>>,
+        deny_reads: std::sync::atomic::AtomicBool,
+        deny_writes: std::sync::atomic::AtomicBool,
+    }
+
+    impl MemoryStore {
+        fn seed(&self, service: &str, key: &str, value: &str) {
+            self.items
+                .lock()
+                .unwrap()
+                .insert((service.to_owned(), key.to_owned()), value.to_owned());
+        }
+
+        fn contains(&self, service: &str, key: &str) -> bool {
+            self.items
+                .lock()
+                .unwrap()
+                .contains_key(&(service.to_owned(), key.to_owned()))
+        }
+
+        fn read_count(&self, service: &str, key: &str) -> usize {
+            self.reads
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(s, k)| s == service && k == key)
+                .count()
+        }
+    }
+
+    impl mac_vault::Store for std::sync::Arc<MemoryStore> {
+        fn read(&self, service: &str, key: &str) -> Result<Option<String>> {
+            self.reads
+                .lock()
+                .unwrap()
+                .push((service.to_owned(), key.to_owned()));
+            if self.deny_reads.load(std::sync::atomic::Ordering::Relaxed) {
+                anyhow::bail!("user denied keychain access");
+            }
+            Ok(self
+                .items
+                .lock()
+                .unwrap()
+                .get(&(service.to_owned(), key.to_owned()))
+                .cloned())
+        }
+
+        fn write(&self, service: &str, key: &str, value: &str) -> Result<()> {
+            if self.deny_writes.load(std::sync::atomic::Ordering::Relaxed) {
+                anyhow::bail!("keychain write refused");
+            }
+            self.items
+                .lock()
+                .unwrap()
+                .insert((service.to_owned(), key.to_owned()), value.to_owned());
+            Ok(())
+        }
+
+        fn delete(&self, service: &str, key: &str) {
+            self.items
+                .lock()
+                .unwrap()
+                .remove(&(service.to_owned(), key.to_owned()));
+        }
+    }
+
+    #[test]
+    fn mac_vault_reads_keychain_only_once_for_all_accounts() {
+        let store = std::sync::Arc::new(MemoryStore::default());
+        let initial = HashMap::from([
+            ("a@https://subsonic.test".to_owned(), "pw1".to_owned()),
+            ("b@https://music.youtube.com".to_owned(), "pw2".to_owned()),
+            ("c@https://api.spotify.com".to_owned(), "pw3".to_owned()),
+        ]);
+        store.seed(KEYRING, mac_vault::ACCOUNT, &serde_json::to_string(&initial).unwrap());
+
+        let vault = mac_vault::Vault::new(store.clone());
+        assert_eq!(vault.get("a@https://subsonic.test").unwrap(), "pw1");
+        assert_eq!(vault.get("b@https://music.youtube.com").unwrap(), "pw2");
+        assert_eq!(vault.get("c@https://api.spotify.com").unwrap(), "pw3");
+        assert_eq!(store.read_count(KEYRING, mac_vault::ACCOUNT), 1);
+    }
+
+    #[test]
+    fn mac_vault_migrates_legacy_items_and_cleans_them_up() {
+        let store = std::sync::Arc::new(MemoryStore::default());
+        store.seed(KEYRING, "a@https://subsonic.test", "pw1");
+        store.seed(OLD_NAME, "b@https://music.youtube.com", "pw2");
+
+        let vault = mac_vault::Vault::new(store.clone());
+        assert_eq!(vault.get("a@https://subsonic.test").unwrap(), "pw1");
+        assert_eq!(vault.get("b@https://music.youtube.com").unwrap(), "pw2");
+        assert!(!store.contains(KEYRING, "a@https://subsonic.test"));
+        assert!(!store.contains(OLD_NAME, "b@https://music.youtube.com"));
+        assert!(store.contains(KEYRING, mac_vault::ACCOUNT));
+
+        // Next launch reads both accounts from the single vault item with one Keychain lookup.
+        let fresh = mac_vault::Vault::new(store.clone());
+        assert_eq!(fresh.get("a@https://subsonic.test").unwrap(), "pw1");
+        assert_eq!(fresh.get("b@https://music.youtube.com").unwrap(), "pw2");
+        assert_eq!(store.read_count(KEYRING, mac_vault::ACCOUNT), 2);
+    }
+
+    #[test]
+    fn mac_vault_never_clobbers_on_denied_read_and_deletes_when_empty() {
+        let store = std::sync::Arc::new(MemoryStore::default());
+        let initial = HashMap::from([("a@https://subsonic.test".to_owned(), "pw1".to_owned())]);
+        store.seed(KEYRING, mac_vault::ACCOUNT, &serde_json::to_string(&initial).unwrap());
+        store.deny_reads.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        let vault = mac_vault::Vault::new(store.clone());
+        assert!(vault.get("a@https://subsonic.test").is_err());
+        assert!(vault.set("b@https://api.spotify.com", "pw2").is_err());
+
+        // Allowing reads afterwards sees the untouched original item.
+        store.deny_reads.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(vault.get("a@https://subsonic.test").unwrap(), "pw1");
+
+        // Write failure rolls back in-memory cache.
+        store.deny_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(vault.set("a@https://subsonic.test", "bad").is_err());
+        assert_eq!(vault.get("a@https://subsonic.test").unwrap(), "pw1");
+
+        // Forgetting the last account deletes the vault item.
+        store.deny_writes.store(false, std::sync::atomic::Ordering::Relaxed);
+        vault.forget("a@https://subsonic.test");
+        assert!(!store.contains(KEYRING, mac_vault::ACCOUNT));
     }
 
     #[cfg(windows)]
