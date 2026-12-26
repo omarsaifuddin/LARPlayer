@@ -5,7 +5,6 @@ use crate::liquid_glass::d3d11 as d3d;
 use anyhow::{Context, Result, ensure};
 use gpui_renderer_d3d11::external;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::HWND,
     Graphics::{
@@ -123,19 +122,17 @@ pub struct Layer {
     context: ID3D11DeviceContext1,
     state: ID3DDeviceContextState,
     bg_chain: IDXGISwapChain1,
-    bg_output: ID3D11RenderTargetView,
+    bg_output: Option<ID3D11RenderTargetView>,
     bg_attached: bool,
     bg_presented: bool,
     chain: IDXGISwapChain1,
     visual: Option<external::Overlay>,
-    retiring: Option<(external::Overlay, Instant)>,
-    output: ID3D11RenderTargetView,
+    output: Option<ID3D11RenderTargetView>,
     mask: Mask,
     pub size: (u32, u32),
     buffer_size: (u32, u32),
     band_y: i32,
     band_h: u32,
-    resize_at: Option<Instant>,
     bg: Option<((u32, u32), d3d::Target)>,
     vs: ID3D11VertexShader,
     input: ID3D11InputLayout,
@@ -170,20 +167,13 @@ fn mask_width(width: u32) -> u32 {
     width.max(1)
 }
 
-fn output(
-    device: &ID3D11Device,
-    size: (u32, u32),
-) -> Result<(IDXGISwapChain1, ID3D11RenderTargetView, IDXGISwapChain1, ID3D11RenderTargetView, Mask, u32)> {
-    let window = size;
-    let size = extent(window);
-    let (bg_chain, bg_output) = d3d::make_output(device, size)?;
-    let band_h = ((size.1 * 11) / 20).max(1);
-    let (chain, output) = d3d::make_output(device, (size.0, band_h))?;
-    if size != window {
-        scale_chain(&bg_chain, size, window)?;
-        scale_chain(&chain, size, window)?;
-    }
-    let width = mask_width(size.0);
+/// The height of the strip the wave is drawn in.
+fn band((_, h): (u32, u32)) -> u32 {
+    ((h * 11) / 20).max(1)
+}
+
+fn mask(device: &ID3D11Device, chain: &IDXGISwapChain1, (w, band_h): (u32, u32)) -> Result<Mask> {
+    let width = mask_width(w);
     let resolved = d3d::target(device, width as i32, band_h as i32, DXGI_FORMAT_R8_UNORM)?;
     // SAFETY: the multisample and resolve targets have matching dimensions and format.
     unsafe {
@@ -209,67 +199,35 @@ fn output(
         let samples = samples.context("missing multisample texture")?;
         let mut view = None;
         device.CreateRenderTargetView(&samples, None, Some(&mut view))?;
-        Ok((
-            bg_chain,
-            bg_output,
-            chain,
-            output,
-            Mask {
-                view: view.context("missing multisample view")?,
-                samples,
-                resolved,
-            },
-            band_h,
-        ))
+        Ok(Mask {
+            view: view.context("missing multisample view")?,
+            samples,
+            resolved,
+        })
     }
 }
 
 impl Layer {
-    pub fn resize_due(&self) -> bool {
-        self.resize_at.is_some_and(|at| Instant::now() >= at)
-            || self
-                .retiring
-                .as_ref()
-                .is_some_and(|(_, at)| Instant::now() >= *at)
-    }
-
+    /// Fits both chains to the window. `draw` must follow: what's on screen stays until then.
     pub fn resize(&mut self, size: (u32, u32)) -> Result<()> {
-        if self
-            .retiring
-            .as_ref()
-            .is_some_and(|(_, at)| Instant::now() >= *at)
-        {
-            self.retiring = None;
-        }
-        if self.size != size {
-            if scale_chain(&self.bg_chain, self.buffer_size, size).is_ok()
-                && scale_chain(&self.chain, self.buffer_size, size).is_ok()
-            {
-                self.size = size;
-                self.resize_at = (extent(size) != self.buffer_size)
-                    .then(|| Instant::now() + Duration::from_millis(120));
-                return Ok(());
-            }
-        } else if !self.resize_at.is_some_and(|at| Instant::now() >= at) {
+        if self.size == size {
             return Ok(());
         }
-        // Settle at the new buffer size, or resize immediately on older DXGI versions.
-        let (bg_chain, bg_output, chain, output, targets, band_h) = output(&self.device, size)?;
-        self.retiring = self
-            .visual
-            .take()
-            .map(|v| (v, Instant::now() + Duration::from_millis(50)));
-        self.bg_chain = bg_chain;
-        self.bg_output = bg_output;
-        self.bg_attached = false;
-        self.bg_presented = false;
-        self.chain = chain;
-        self.output = output;
-        self.mask = targets;
+        let buffer = extent(size);
+        if self.buffer_size != buffer {
+            // In place, never as new chains: the backdrop would be missing until its new chain
+            // showed, and a wave over the one it replaces is twice as bright.
+            let strip = (buffer.0, band(buffer));
+            d3d::resize_output(&self.device, &self.bg_chain, &mut self.bg_output, buffer)?;
+            d3d::resize_output(&self.device, &self.chain, &mut self.output, strip)?;
+            self.mask = mask(&self.device, &self.chain, strip)?;
+            self.buffer_size = buffer;
+            self.band_h = strip.1;
+        }
+        scale_chain(&self.bg_chain, buffer, size)?;
+        scale_chain(&self.chain, buffer, size)?;
         self.size = size;
-        self.buffer_size = extent(size);
-        self.band_h = band_h;
-        self.resize_at = None;
+        self.bg_presented = false;
         Ok(())
     }
 
@@ -288,7 +246,13 @@ impl Layer {
         // SAFETY: resources and state belong to GPUI's current device; creation copies
         // the initial index data and shader bytes before their owners are dropped.
         unsafe {
-            let (bg_chain, bg_output, chain, output, targets, band_h) = output(&device, size)?;
+            let buffer = extent(size);
+            let band_h = band(buffer);
+            let (bg_chain, bg_output) = d3d::make_output(&device, buffer)?;
+            let (chain, output) = d3d::make_output(&device, (buffer.0, band_h))?;
+            scale_chain(&bg_chain, buffer, size)?;
+            scale_chain(&chain, buffer, size)?;
+            let mask = mask(&device, &chain, (buffer.0, band_h))?;
             let mut state = None;
             device.cast::<ID3D11Device1>()?.CreateDeviceContextState(
                 0,
@@ -389,20 +353,18 @@ impl Layer {
                 generation,
                 context,
                 bg_chain,
-                bg_output,
+                bg_output: Some(bg_output),
                 bg_attached: false,
                 bg_presented: false,
                 chain,
                 visual: None,
-                retiring: None,
                 size,
-                buffer_size: extent(size),
+                buffer_size: buffer,
                 band_y: 0,
                 band_h,
-                resize_at: None,
                 bg: None,
-                output,
-                mask: targets,
+                output: Some(output),
+                mask,
                 state: state.context("no context state")?,
                 vs: vs.context("no vertex shader")?,
                 input: input.context("no input layout")?,
@@ -430,7 +392,7 @@ impl Layer {
         bg: Option<image::RgbaImage>,
     ) -> Result<()> {
         #[cfg(test)]
-        let verify = self.visual.is_none()
+        let verify = !self.bg_presented // the first frame, and after a resize
             && std::env::var("LARPLAYER_RENDER_BENCH").as_deref() == Ok("verify");
         #[cfg(test)]
         let (look, bg) = if verify {
@@ -523,7 +485,7 @@ impl Layer {
             c.RSSetState(&self.raster);
 
             if bg_dirty {
-                c.OMSetRenderTargets(Some(&[Some(self.bg_output.clone())]), None);
+                c.OMSetRenderTargets(Some(&[self.bg_output.clone()]), None);
                 c.RSSetViewports(Some(&[D3D11_VIEWPORT {
                     Width: w,
                     Height: h,
@@ -552,8 +514,8 @@ impl Layer {
             c.OMSetRenderTargets(None, None);
             c.ResolveSubresource(&resolved, 0, &self.mask.samples, 0, DXGI_FORMAT_R8_UNORM);
 
-            c.ClearRenderTargetView(&self.output, &[0.; 4]);
-            c.OMSetRenderTargets(Some(&[Some(self.output.clone())]), None);
+            c.ClearRenderTargetView(self.output.as_ref(), &[0.; 4]);
+            c.OMSetRenderTargets(Some(&[self.output.clone()]), None);
             c.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 Width: w,
                 Height: bh,
@@ -602,6 +564,10 @@ impl Layer {
 
 #[cfg(test)]
 impl Layer {
+    pub fn chains(&self) -> [IDXGISwapChain1; 2] {
+        [self.bg_chain.clone(), self.chain.clone()]
+    }
+
     // Compare the white mesh on black with the software rasterizer's alpha.
     // Readback stalls the GPU, so only do it in the separate verification run.
     fn check_pixels(&self, t: f32, look: XrbLook) -> Result<()> {

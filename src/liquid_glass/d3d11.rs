@@ -190,6 +190,26 @@ pub(crate) fn make_output(
     }
 }
 
+/// Resizes a composition chain in place, with a new view of its buffer. The chain keeps its
+/// visual, and its last frame stays on screen until it next presents. Swapping in a new chain
+/// instead can leave the visual empty for a frame.
+pub(crate) fn resize_output(
+    device: &ID3D11Device,
+    chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain1,
+    view: &mut Option<ID3D11RenderTargetView>,
+    size: (u32, u32),
+) -> Result<()> {
+    use windows::Win32::Graphics::Dxgi::{Common::DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG};
+    // SAFETY: the old view is released before the buffers are resized.
+    unsafe {
+        *view = None;
+        chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        let buffer = chain.GetBuffer::<ID3D11Texture2D>(0)?;
+        device.CreateRenderTargetView(&buffer, None, Some(view))?;
+    }
+    Ok(())
+}
+
 /// Synchronous readback for the isolated pixel comparison, never for timing runs.
 #[cfg(test)]
 pub(crate) fn read_bgra(device: &ID3D11Device, c: &ID3D11DeviceContext, texture: &ID3D11Texture2D) -> Result<image::RgbaImage> {

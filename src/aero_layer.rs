@@ -205,17 +205,8 @@ impl Layers {
         if size == self.size {
             return Ok(());
         }
-        // A composition chain resized in place keeps its visual; a new view of its buffer.
-        // SAFETY: the old view is released before the buffers are resized.
-        unsafe {
-            for c in std::iter::once(&mut self.under).chain(self.over.as_mut().map(|(c, _)| c)) {
-                c.rtv = None;
-                c.chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
-                let buffer = c.chain.GetBuffer::<ID3D11Texture2D>(0)?;
-                let mut rtv = None;
-                self.device.CreateRenderTargetView(&buffer, None, Some(&mut rtv))?;
-                c.rtv = Some(rtv.context("no view")?);
-            }
+        for c in std::iter::once(&mut self.under).chain(self.over.as_mut().map(|(c, _)| c)) {
+            d3d::resize_output(&self.device, &c.chain, &mut c.rtv, size)?;
         }
         self.wallpaper = None;
         self.size = size;
