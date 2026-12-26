@@ -10,12 +10,22 @@ Set-Location $root
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
 $target = Join-Path $root 'target\installer'
 
-# Every library's licence travels with the program. cargo-about is built once, in target\tools.
-cargo install cargo-about --version 0.9.3 --features cli --locked --root target\tools
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+# Every library's licence travels with the program. Without the right cargo-about on PATH, it is
+# built once, in target\tools.
+$about = 'cargo-about'
+if (!(Get-Command $about -ErrorAction Ignore) -or (& $about --version) -ne 'cargo-about 0.9.3') {
+    $localAbout = Join-Path $root 'target\tools\bin\cargo-about.exe'
+    if ((Test-Path $localAbout) -and (& $localAbout --version) -eq 'cargo-about 0.9.3') {
+        $about = $localAbout
+    } else {
+        cargo install cargo-about --version 0.9.3 --features cli --locked --root target\tools
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $about = $localAbout
+    }
+}
 New-Item -ItemType Directory -Force $target | Out-Null
 $licenses = Join-Path $target 'THIRD-PARTY-LICENSES.txt'
-& target\tools\bin\cargo-about.exe generate --locked --fail -o $licenses about.hbs
+& $about generate --locked --fail -o $licenses about.hbs
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $env:RUSTFLAGS = '-C target-feature=+crt-static'

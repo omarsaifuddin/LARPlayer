@@ -11,8 +11,17 @@ cd "$(dirname "$0")/.."
 version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
 test -n "$version"
 cargo build --release --locked --bin LARPlayer
-# Every library's licence travels with the program. cargo-about is built once, in target/tools.
-cargo install cargo-about --version 0.9.3 --features cli --locked --root target/tools
+# Every library's licence travels with the program. Without the right cargo-about on PATH, it is
+# built once, in target/tools.
+about=cargo-about
+if [ -z "$(command -v "$about" 2>/dev/null || true)" ] || [ "$("$about" --version 2>/dev/null)" != "cargo-about 0.9.3" ]; then
+    if [ -x "target/tools/bin/cargo-about" ] && [ "$(target/tools/bin/cargo-about --version 2>/dev/null)" = "cargo-about 0.9.3" ]; then
+        about=target/tools/bin/cargo-about
+    else
+        cargo install cargo-about --version 0.9.3 --features cli --locked --root target/tools
+        about=target/tools/bin/cargo-about
+    fi
+fi
 
 app="target/release/LARPlayer.app"
 rm -rf "$app"
@@ -22,7 +31,7 @@ cp target/release/LARPlayer "$app/Contents/MacOS/LARPlayer"
 cp assets/larplayer.icns "$app/Contents/Resources/larplayer.icns"
 cp COPYING NOTICE "$app/Contents/Resources/"
 cp assets/fonts/OFL.txt "$app/Contents/Resources/LibreFranklin-OFL.txt"
-target/tools/bin/cargo-about generate --locked --fail \
+"$about" generate --locked --fail \
     -o "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt" about.hbs
 
 env_block=""
