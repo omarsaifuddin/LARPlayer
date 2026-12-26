@@ -657,6 +657,8 @@ pub struct Settings {
     pub theme: Theme,
     pub xrb: XrbLook,
     pub aero: AeroLook,
+    #[serde(default)]
+    pub particles: ParticlesLook,
     /// Slow the animations down while the window isn't the active one: the XRB wave and
     /// the bubbles hold still.
     pub pause_unfocused: bool,
@@ -795,8 +797,8 @@ pub enum SidebarMode {
 pub enum NowPlayingTab {
     UpNext,
     #[default]
-    #[serde(alias = "Visualizer")]
     Lyrics,
+    Visualizer,
 }
 
 /// Where the XRB's colour comes from.
@@ -826,6 +828,69 @@ impl Default for XrbLook {
             colour: XrbColour::Album,
             hue: 0.62,
             flat_icons: false,
+        }
+    }
+}
+
+/// Shape preset for the 120k GPU particle visualizer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ParticleShape {
+    #[default]
+    Galaxy,
+    Nebula,
+    Wave,
+    Sphere,
+}
+
+impl ParticleShape {
+    pub const ALL: [Self; 4] = [Self::Galaxy, Self::Nebula, Self::Wave, Self::Sphere];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Galaxy => "Galaxy",
+            Self::Nebula => "Nebula",
+            Self::Wave => "Wave",
+            Self::Sphere => "Sphere",
+        }
+    }
+
+    pub fn as_u32(self) -> u32 {
+        match self {
+            Self::Galaxy => 0,
+            Self::Nebula => 1,
+            Self::Wave => 2,
+            Self::Sphere => 3,
+        }
+    }
+}
+
+/// Appearance and motion settings for the 120k GPU particle visualizer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParticlesLook {
+    pub shape: ParticleShape,
+    pub hue: f32,
+    pub album_hue: bool,
+    pub flow: f32,
+    pub size: f32,
+    pub high_count: bool,
+    pub full_rate: bool,
+    pub pause_unfocused: bool,
+    pub full_rate_unfocused: bool,
+}
+
+impl Default for ParticlesLook {
+    fn default() -> Self {
+        Self {
+            shape: ParticleShape::Galaxy,
+            hue: 195.0 / 360.0,
+            album_hue: true,
+            flow: 0.45,
+            size: 0.365,
+            high_count: true,
+            full_rate: false,
+            pause_unfocused: true,
+            full_rate_unfocused: false,
         }
     }
 }
@@ -861,6 +926,7 @@ impl Default for Settings {
             theme: Theme::Album,
             xrb: XrbLook::default(),
             aero: AeroLook::default(),
+            particles: ParticlesLook::default(),
             pause_unfocused: true,
             full_rate_unfocused: false,
             lyrics_online: true,

@@ -149,6 +149,7 @@ pub struct Player {
 struct Shared {
     deck: Mutex<Deck>,
     wake: Notify,
+    pid: std::sync::atomic::AtomicU32,
 }
 
 impl Shared {
@@ -162,7 +163,11 @@ impl Player {
     /// A `key` replaces the one it kept from last time.
     pub fn start(source: &SourceId, key: Option<String>, sign_in: SignIn, volume: f32) -> Self {
         let deck = Deck { volume: percent(volume), ..Deck::default() };
-        let shared = Arc::new(Shared { deck: Mutex::new(deck), wake: Notify::new() });
+        let shared = Arc::new(Shared {
+            deck: Mutex::new(deck),
+            wake: Notify::new(),
+            pid: std::sync::atomic::AtomicU32::new(0),
+        });
         let (theirs, data) = (shared.clone(), account(source));
         let thread = std::thread::Builder::new().name("soloist".into()).spawn(move || {
             if let Err(error) = run(&theirs, &data, key, sign_in) {
@@ -224,6 +229,18 @@ impl Player {
     /// Where the song is, and whether it's playing.
     pub fn position(&self) -> (Duration, bool) {
         self.shared.deck().position(Instant::now())
+    }
+
+    /// Running child process id of Spotify's player, if any.
+    pub fn pid(&self) -> Option<u32> {
+        let id = self.shared.pid.load(std::sync::atomic::Ordering::Relaxed);
+        (id != 0).then_some(id)
+    }
+
+    /// Current Soloist volume percent (`0..=100`).
+    pub fn volume_percent(&self) -> u8 {
+        let deck = self.shared.deck();
+        deck.volume_actual.unwrap_or(deck.volume)
     }
 }
 
@@ -379,6 +396,7 @@ struct Deck {
     /// From 0 to 100: what the volume should be, and what it is as far as anyone knows.
     volume: u8,
     volume_there: Option<u8>,
+    volume_actual: Option<u8>,
     out: Vec<Value>,
     /// The commands it hasn't answered. An answer doesn't say which it's for, but they come in
     /// order.
@@ -717,6 +735,9 @@ impl Deck {
     }
 
     fn heard_volume(&mut self, volume: &Value, now: Instant) {
+        if let Some(v) = volume.as_f64() {
+            self.volume_actual = Some(v.round().clamp(0., 100.) as u8);
+        }
         // It goes to full by itself as a song starts, so it's sent LARPlayer's again. Later on,
         // someone has turned it up or down in a Spotify app. One off is only rounding.
         let starting = self.song.as_ref().is_some_and(|song| now.duration_since(song.began) < SETTLING);
@@ -816,6 +837,16 @@ async fn drive(shared: &Shared, program: &Path, data: &Path, sign_in: SignIn) ->
     }
     let volume = shared.deck().volume;
     let mut child = launch(program, data, volume)?;
+    shared
+        .pid
+        .store(child.id().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+    struct ClearPid<'a>(&'a Shared);
+    impl Drop for ClearPid<'_> {
+        fn drop(&mut self) {
+            self.0.pid.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _clear_pid = ClearPid(shared);
     #[cfg(windows)]
     let _leash = leash(&child).inspect_err(|error| eprintln!("spotify's player: {error:#}"));
     // Held here: waiting for the program would close it, which ends the program.
@@ -1764,7 +1795,11 @@ mod tests {
             };
             let (ours, socket) = tokio::join!(open(&data), theirs);
             let deck = Deck { volume: 70, ..Deck::default() };
-            let shared = Arc::new(Shared { deck: Mutex::new(deck), wake: Notify::new() });
+            let shared = Arc::new(Shared {
+                deck: Mutex::new(deck),
+                wake: Notify::new(),
+                pid: std::sync::atomic::AtomicU32::new(0),
+            });
             let (log, said) = mpsc::unbounded_channel();
             let (deck, folder) = (shared.clone(), data.clone());
             let talk = tokio::spawn(async move { talk(&deck, ours.unwrap(), said, &folder, sign_in).await });
@@ -1922,7 +1957,11 @@ mod tests {
     #[ignore = "downloads Spotify's player"]
     fn downloads_a_program_that_runs() {
         assert!(std::env::var_os("LARPLAYER_CONFIG_DIR").is_some());
-        let shared = Shared { deck: Mutex::default(), wake: Notify::new() };
+        let shared = Shared {
+            deck: Mutex::default(),
+            wake: Notify::new(),
+            pid: std::sync::atomic::AtomicU32::new(0),
+        };
         let program = program(&shared).unwrap();
         assert!(age(&program).unwrap() < OLD);
         assert!(!home().join("new").exists());

@@ -3,11 +3,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
+mod audio_tap;
 mod discord;
 mod input;
 mod aero;
 #[cfg(windows)]
 mod aero_layer;
+mod particles;
 mod icons;
 mod local;
 #[cfg(any(target_os = "windows", target_os = "linux"))]

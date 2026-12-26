@@ -630,7 +630,7 @@ struct CoverPixels {
 }
 
 impl CoverPixels {
-    const LIMIT: usize = 48 * 1024 * 1024;
+    const LIMIT: usize = 12 * 1024 * 1024;
 
     fn get(&mut self, id: u64) -> Option<Arc<image::RgbaImage>> {
         let (used, pixels) = self.entries.get_mut(&id)?;
@@ -654,6 +654,20 @@ impl CoverPixels {
         self.bytes += size;
         self.clock += 1;
         self.entries.insert(id, (self.clock, pixels));
+    }
+
+    fn remove(&mut self, id: u64) {
+        for key in [id, id ^ 1] {
+            if let Some((_, old)) = self.entries.remove(&key) {
+                self.bytes -= old.as_raw().len();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
     }
 }
 
@@ -1331,6 +1345,7 @@ impl Editor {
 struct Audio {
     _device: rodio::MixerDeviceSink,
     player: Arc<rodio::Player>,
+    tap: crate::audio_tap::AudioTap,
     seeking: bool,
     queued_seek: Option<Duration>,
     live: Option<stream::LiveReader>,
@@ -1393,6 +1408,198 @@ enum CoverState {
 impl CoverState {
     fn ready(&self) -> Option<&Cover> {
         if let Self::Ready(cover) = self { Some(cover) } else { None }
+    }
+}
+
+const MAX_COVERS: usize = 120;
+
+struct CoverEntry {
+    state: CoverState,
+    used: u64,
+}
+
+#[derive(Default)]
+struct CoverCache {
+    entries: HashMap<(CoverKey, u32), CoverEntry>,
+    clock: u64,
+}
+
+impl CoverCache {
+    fn peek(&self, slot: &(CoverKey, u32)) -> Option<&CoverState> {
+        self.entries.get(slot).map(|entry| &entry.state)
+    }
+
+    fn touch_state(&mut self, slot: &(CoverKey, u32)) -> Option<&CoverState> {
+        let entry = self.entries.get_mut(slot)?;
+        self.clock += 1;
+        entry.used = self.clock;
+        Some(&entry.state)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&(CoverKey, u32), &CoverState)> {
+        self.entries.iter().map(|(slot, entry)| (slot, &entry.state))
+    }
+
+    fn insert(&mut self, slot: (CoverKey, u32), state: CoverState, cx: &mut App) {
+        self.insert_with(slot, state, MAX_COVERS, |cover| {
+            gpui::ImageSource::Image(cover.image).remove_asset(cx);
+        });
+    }
+
+    fn insert_with(
+        &mut self,
+        slot: (CoverKey, u32),
+        state: CoverState,
+        limit: usize,
+        mut on_release: impl FnMut(Cover),
+    ) {
+        self.clock += 1;
+        let used = self.clock;
+        if let Some(old) = self.entries.insert(slot, CoverEntry { state, used })
+            && let CoverState::Ready(cover) = old.state
+        {
+            Self::release_if_unused(&self.entries, cover, &mut on_release);
+        }
+        while self.entries.len() > limit {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest)
+                && let CoverState::Ready(cover) = removed.state
+            {
+                Self::release_if_unused(&self.entries, cover, &mut on_release);
+            }
+        }
+    }
+
+    fn retain_ready(&mut self, keep: &[CoverKey], cx: &mut App) {
+        self.retain_ready_with(keep, |cover| {
+            gpui::ImageSource::Image(cover.image).remove_asset(cx);
+        });
+    }
+
+    fn retain_ready_with(&mut self, keep: &[CoverKey], on_release: impl FnMut(Cover)) {
+        self.retain_entries_with(
+            |slot, entry| keep.contains(&slot.0) && entry.state.ready().is_some(),
+            on_release,
+        );
+    }
+
+    fn remove_source(&mut self, source: &SourceId, cx: &mut App) {
+        self.retain_entries_with(
+            |slot, _| slot.0.source() != source,
+            |cover| gpui::ImageSource::Image(cover.image).remove_asset(cx),
+        );
+    }
+
+    fn retain_entries_with(
+        &mut self,
+        mut keep: impl FnMut(&(CoverKey, u32), &CoverEntry) -> bool,
+        mut on_release: impl FnMut(Cover),
+    ) {
+        let old = std::mem::take(&mut self.entries);
+        let mut dropped = Vec::new();
+        for (slot, entry) in old {
+            if keep(&slot, &entry) {
+                self.entries.insert(slot, entry);
+            } else if let CoverState::Ready(cover) = entry.state {
+                dropped.push(cover);
+            }
+        }
+        for cover in dropped {
+            Self::release_if_unused(&self.entries, cover, &mut on_release);
+        }
+    }
+
+    fn release_if_unused(
+        entries: &HashMap<(CoverKey, u32), CoverEntry>,
+        cover: Cover,
+        on_release: &mut impl FnMut(Cover),
+    ) {
+        let id = cover.image.id;
+        let still_used = entries
+            .values()
+            .any(|entry| entry.state.ready().is_some_and(|c| c.image.id == id));
+        if !still_used {
+            COVER_PIXELS.with_borrow_mut(|cache| cache.remove(id));
+            on_release(cover);
+        }
+    }
+}
+
+#[derive(Default)]
+struct HomeCache {
+    feeds: HashMap<SourceId, crate::provider::HomeFeed>,
+    order: Vec<SourceId>,
+}
+
+impl HomeCache {
+    const LIMIT: usize = 2;
+
+    fn touch(&mut self, source: &SourceId) {
+        self.order.retain(|id| id != source);
+        self.order.push(source.clone());
+    }
+
+    fn get(&mut self, source: &SourceId) -> Option<&crate::provider::HomeFeed> {
+        if self.feeds.contains_key(source) {
+            self.touch(source);
+        }
+        self.feeds.get(source)
+    }
+
+    fn peek(&self, source: &SourceId) -> Option<&crate::provider::HomeFeed> {
+        self.feeds.get(source)
+    }
+
+    fn get_mut(&mut self, source: &SourceId) -> Option<&mut crate::provider::HomeFeed> {
+        self.feeds.get_mut(source)
+    }
+
+    fn insert(&mut self, source: SourceId, feed: crate::provider::HomeFeed) {
+        self.touch(&source);
+        self.feeds.insert(source, feed);
+        while self.order.len() > Self::LIMIT {
+            let evicted = self.order.remove(0);
+            self.feeds.remove(&evicted);
+        }
+    }
+
+    fn remove(&mut self, source: &SourceId) {
+        self.order.retain(|id| id != source);
+        self.feeds.remove(source);
+    }
+}
+
+#[derive(Default)]
+struct LyricsCache {
+    entries: HashMap<TrackId, Option<Option<Arc<crate::lyrics::Lyrics>>>>,
+    order: Vec<TrackId>,
+}
+
+impl LyricsCache {
+    const LIMIT: usize = 32;
+
+    fn get(&mut self, id: &TrackId) -> Option<Option<Option<Arc<crate::lyrics::Lyrics>>>> {
+        let found = self.entries.get(id)?.clone();
+        self.order.retain(|k| k != id);
+        self.order.push(id.clone());
+        Some(found)
+    }
+
+    fn insert(&mut self, id: TrackId, value: Option<Option<Arc<crate::lyrics::Lyrics>>>) {
+        self.order.retain(|k| k != &id);
+        self.order.push(id.clone());
+        self.entries.insert(id, value);
+        while self.order.len() > Self::LIMIT {
+            let evicted = self.order.remove(0);
+            self.entries.remove(&evicted);
+        }
     }
 }
 
@@ -1494,6 +1701,8 @@ struct Main {
     source_epoch: u64,
     /// Whether the source menu is open.
     source_menu_open: bool,
+    /// A source awaiting confirmation before being removed from config and credentials.
+    confirm_remove_source: Option<SourceId>,
     /// The pointer is over the source button, so its own click may close the menu.
     on_source_button: bool,
     login: Option<Login>,
@@ -1554,7 +1763,7 @@ struct Main {
     history: HashMap<SourceId, navigation::History>,
     detail: Detail,
     status: SharedString,
-    covers: HashMap<(CoverKey, u32), CoverState>,
+    covers: CoverCache,
     /// The window's scale factor at its last render, for the size covers are prepared at.
     scale: f32,
     /// Gallery mode: an album is open as its own page over the gallery.
@@ -1567,7 +1776,7 @@ struct Main {
     /// and the last feed per source, shown at once while a fresh one loads.
     home_scroll: gpui::ScrollHandle,
     shelf_scrolls: Vec<ShelfScroll>,
-    home_cache: HashMap<SourceId, crate::provider::HomeFeed>,
+    home_cache: HomeCache,
     /// The window's colours, blending towards the current album's.
     backdrop: Backdrop,
     /// The cover the backdrop last saw asked for, and since when: while a new cover's
@@ -1599,7 +1808,7 @@ struct Main {
     capturing: Option<&'static str>,
     shortcut_note: SharedString,
     /// Lyrics by song: `None` while they're looked for, then what was found.
-    lyrics: HashMap<TrackId, Option<Option<Arc<crate::lyrics::Lyrics>>>>,
+    lyrics: LyricsCache,
     lyrics_scroll: gpui::ScrollHandle,
     lyrics_motion: LyricsMotion,
     /// Now Playing's divider while it's dragged: where the drag started (window x) and the
@@ -1607,6 +1816,8 @@ struct Main {
     split_drag: Option<(f32, f32)>,
     /// Now Playing's song column as last laid out: its height, and the cover and song's.
     np_heights: Rc<Cell<(f32, f32)>>,
+    visualizer_bounds: Rc<Cell<Bounds<Pixels>>>,
+    particles: Rc<std::cell::RefCell<crate::particles::State>>,
     /// The song column easing between the next songs under it (0) and the song centred
     /// alone (1): from, to, and when it set off.
     np_lift: Option<(f32, f32, Instant)>,
@@ -1635,6 +1846,7 @@ struct Main {
     /// bar and time follow the drag, and the song seeks there when it's let go.
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     scrub: Option<f32>,
+    tap: crate::audio_tap::AudioTap,
 }
 
 impl Drop for Main {
@@ -1658,12 +1870,14 @@ impl Main {
         })
         .detach();
         let mut status = SharedString::default();
+        let tap = crate::audio_tap::AudioTap::new();
         let audio = match open_audio() {
             Ok(device) => {
                 let player = rodio::Player::connect_new(device.mixer());
                 Some(Audio {
                     _device: device,
                     player: Arc::new(player),
+                    tap: tap.clone(),
                     seeking: false,
                     queued_seek: None,
                     live: None,
@@ -1720,6 +1934,7 @@ impl Main {
             connecting: None,
             source_epoch: 0,
             source_menu_open: false,
+            confirm_remove_source: None,
             on_source_button: false,
             login: None,
             playlist_menu: None,
@@ -1762,7 +1977,7 @@ impl Main {
             history: HashMap::new(),
             detail: Detail::Empty,
             status,
-            covers: HashMap::new(),
+            covers: CoverCache::default(),
             scale: 1.,
             queue: Queue::default(),
             audio,
@@ -1785,7 +2000,7 @@ impl Main {
             gallery_scroll: UniformListScrollHandle::new(),
             home_scroll: gpui::ScrollHandle::new(),
             shelf_scrolls: Vec::new(),
-            home_cache: HashMap::new(),
+            home_cache: HomeCache::default(),
             backdrop: {
                 let blank = palette::neutral(&palette::scene(rgb(BG).into(), 0));
                 Backdrop {
@@ -1809,12 +2024,17 @@ impl Main {
             sidebar_drawn: 0.,
             capturing: None,
             shortcut_note: SharedString::default(),
-            lyrics: HashMap::new(),
+            lyrics: LyricsCache::default(),
             lyrics_scroll: gpui::ScrollHandle::new(),
             lyrics_motion: LyricsMotion::default(),
             split_drag: None,
             np_heights: Rc::default(),
+            visualizer_bounds: Rc::default(),
+            particles: Rc::new(std::cell::RefCell::new(crate::particles::State::new(
+                config::ParticleShape::default(),
+            ))),
             np_lift: None,
+            tap,
         };
         if let Err(e) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(DEFAULT_FONT_DATA)]) {
             eprintln!("default font: {e:#}");
@@ -1869,8 +2089,14 @@ impl Main {
         .detach();
     }
 
-    /// The first-run picker: which kind of source to set up.
+    fn close_source_menu(&mut self) {
+        self.source_menu_open = false;
+        self.confirm_remove_source = None;
+    }
+
+    /// The first-run / add-source picker: which kind of source to set up.
     fn show_welcome(&mut self, cx: &mut Context<Self>) {
+        self.close_source_menu();
         self.login = None;
         self.welcome = true;
         self.status = SharedString::default();
@@ -2514,12 +2740,13 @@ impl Main {
     }
 
     fn connected(&mut self, cx: &mut Context<Self>) {
+        self.close_source_menu();
         self.login = None;
         self.welcome = false;
         self.source_epoch += 1;
         self.saved_results = None;
         self.clear_playlist_actions();
-        self.covers.clear();
+        self.clear_covers(cx);
         self.select(View::Home, cx);
         self.refresh_subsonic_library(cx);
     }
@@ -2546,15 +2773,8 @@ impl Main {
         }).detach();
     }
 
-    fn logout(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.sources.active_id().cloned() else {
-            return;
-        };
-        self.remove_source(&id, cx);
-    }
-
     fn remove_source(&mut self, id: &SourceId, cx: &mut Context<Self>) {
-        self.source_menu_open = false;
+        self.close_source_menu();
         let active = self.sources.active_id() == Some(id);
         if let Err(error) = self.sources.remove(id) {
             self.status = format!("Couldn't remove the source: {error:#}").into();
@@ -2581,13 +2801,16 @@ impl Main {
             self.editor = None;
             self.list = List::Albums(Vec::new());
             self.detail = Detail::Empty;
-            self.covers.clear();
+            self.shelf_scrolls.clear();
+            self.clear_covers(cx);
             if self.sources.active().is_some() {
                 self.select(self.view, cx);
                 self.refresh_subsonic_library(cx);
             } else {
                 self.show_welcome(cx);
             }
+        } else {
+            self.covers.remove_source(id, cx);
         }
         cx.notify();
     }
@@ -2798,14 +3021,15 @@ impl Main {
         self.clear_playlist_actions();
         self.list = List::Albums(Vec::new());
         self.detail = Detail::Empty;
-        self.covers.clear();
+        self.shelf_scrolls.clear();
+        self.clear_covers(cx);
         cx.notify();
         true
     }
 
     /// Activates a source from the switcher and reloads the current view from it.
     fn switch_source(&mut self, id: &SourceId, cx: &mut Context<Self>) {
-        self.source_menu_open = false;
+        self.close_source_menu();
         if self.use_source(id, cx) {
             self.select(self.view, cx);
             self.refresh_subsonic_library(cx);
@@ -3388,6 +3612,23 @@ impl Main {
     /// asked for), then shrunk to the exact size with a Lanczos filter, so the screen shows
     /// it pixel for pixel rather than the GPU stretching a small picture. While that size
     /// loads, another size already in hand stands in.
+    fn clear_covers(&mut self, cx: &mut Context<Self>) {
+        let mut keep = Vec::new();
+        for song in [self.queue.current(), self.queue.peek_next(true)]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = &song.cover
+                && self.sources.provider(key.source()).is_some()
+                && !keep.contains(key)
+            {
+                keep.push(key.clone());
+            }
+        }
+        COVERS.with_borrow_mut(Vec::clear);
+        self.covers.retain_ready(&keep, cx);
+    }
+
     fn cover(
         &mut self,
         cover: Option<&CoverKey>,
@@ -3397,7 +3638,7 @@ impl Main {
         let key = cover?.clone();
         let edge = self.cover_edge(side);
         let slot = (key.clone(), edge);
-        let retry = match self.covers.get(&slot) {
+        let retry = match self.covers.touch_state(&slot) {
             Some(CoverState::Ready(cover)) => return Some(cover.image.clone()),
             Some(CoverState::Loading) => None,
             Some(CoverState::Retry(attempt)) => Some(*attempt),
@@ -3412,11 +3653,11 @@ impl Main {
             // Only reuse a larger derivative if it has the same headroom as
             // a fresh provider request. Never upscale a thumbnail.
             let larger = (edge * 2..=COVER_MAX).step_by(COVER_STEP as usize).find_map(|size| {
-                let cover = self.covers.get(&(key.clone(), size))?.ready()?;
+                let cover = self.covers.peek(&(key.clone(), size))?.ready()?;
                 let pixels = COVER_PIXELS.with_borrow_mut(|cache| cache.get(cover.image.id))?;
                 (pixels.width().max(pixels.height()) >= edge * 2).then_some((pixels, cover.colors))
             });
-            self.covers.insert(slot.clone(), CoverState::Loading);
+            self.covers.insert(slot.clone(), CoverState::Loading, cx);
             cx.spawn(async move |this, cx| {
                 let cover = cx.background_spawn(async move {
                     if let Some((pixels, colors)) = larger {
@@ -3437,10 +3678,12 @@ impl Main {
                 };
                 this.update(cx, |this, cx| {
                     if epoch == this.source_epoch && this.sources.provider(slot.0.source()).is_some() {
-                        if let (Some(cover), Some(pixels)) = (state.ready(), pixels) {
+                        if let (Some(cover), Some(pixels)) = (state.ready(), pixels)
+                            && (this.settings.theme == Theme::Aero || slot.1 >= 384)
+                        {
                             COVER_PIXELS.with_borrow_mut(|cache| cache.insert(cover.image.id, pixels));
                         }
-                        this.covers.insert(slot, state);
+                        this.covers.insert(slot, state, cx);
                         cx.notify();
                     }
                 }).ok();
@@ -3906,6 +4149,7 @@ impl Main {
                     .lyrics_pane(found.flatten(), window, cx)
                     .into_any_element(),
             },
+            NowPlayingTab::Visualizer => self.visualizer_pane(cx).into_any_element(),
         };
         let tabbed = div()
             .flex_1()
@@ -3965,6 +4209,7 @@ impl Main {
         let tabs: &[(NowPlayingTab, &'static str, &'static str)] = &[
             (NowPlayingTab::UpNext, "np-tab-next", "Up next"),
             (NowPlayingTab::Lyrics, "np-tab-lyrics", "Lyrics"),
+            (NowPlayingTab::Visualizer, "np-tab-visualizer", "Visualizer"),
         ];
         div()
             .flex()
@@ -3997,6 +4242,100 @@ impl Main {
                             }))
                     })),
             )
+            .when(on == NowPlayingTab::Visualizer, |d| {
+                d.child(div().flex().flex_wrap().gap_1().text_xs().children(
+                    config::ParticleShape::ALL.map(|shape| {
+                        let name = shape.label();
+                        button(
+                            name,
+                            name,
+                            cx.listener(move |this, _, _, cx| {
+                                this.settings.particles.shape = shape;
+                                this.save_settings(cx);
+                                cx.notify();
+                            }),
+                        )
+                        .when(self.settings.particles.shape == shape, |d| {
+                            d.text_color(accent)
+                        })
+                    }),
+                ))
+            })
+    }
+
+    fn visualizer_open(&self) -> bool {
+        self.view == View::NowPlaying
+            && self.settings.now_playing_tab == NowPlayingTab::Visualizer
+            && self.settings_pane.is_none()
+            && self.editor.is_none()
+            && self.playlist_menu.is_none()
+            && self.naming.is_none()
+            && self.connecting.is_none()
+            && !self.welcome
+            && self.login.is_none()
+            && self.tidal_login.is_none()
+            && self.spotify_login.is_none()
+            && self.youtube_login.is_none()
+            && self.soloist_setup.is_none()
+    }
+
+    fn visualizer_pane(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds_cell = self.visualizer_bounds.clone();
+        let ptr_bounds = self.visualizer_bounds.clone();
+        let click_bounds = self.visualizer_bounds.clone();
+        let particles_move = self.particles.clone();
+        let particles_click = self.particles.clone();
+        let particles_leave = self.particles.clone();
+
+        div()
+            .id("visualizer-stage")
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        bounds_cell.set(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .on_hover(move |hovered, _, _| {
+                if !*hovered {
+                    particles_leave.borrow_mut().pointer_leave();
+                }
+            })
+            .on_mouse_move(move |ev, _, _| {
+                let b = ptr_bounds.get();
+                let w = f32::from(b.size.width);
+                let h = f32::from(b.size.height);
+                if w >= 8. && h >= 8. {
+                    particles_move.borrow_mut().pointer_move(
+                        (
+                            f32::from(ev.position.x) - f32::from(b.origin.x),
+                            f32::from(ev.position.y) - f32::from(b.origin.y),
+                        ),
+                        (w, h),
+                    );
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |ev, _, _| {
+                let b = click_bounds.get();
+                let w = f32::from(b.size.width);
+                let h = f32::from(b.size.height);
+                if w >= 8. && h >= 8. {
+                    particles_click.borrow_mut().burst(
+                        (
+                            f32::from(ev.position.x) - f32::from(b.origin.x),
+                            f32::from(ev.position.y) - f32::from(b.origin.y),
+                        ),
+                        (w, h),
+                    );
+                }
+            })
     }
 
     /// A song's lyrics: `None` while they're looked for, `Some(None)` if there are none.
@@ -4008,7 +4347,7 @@ impl Main {
         cx: &mut Context<Self>,
     ) -> Option<Option<Arc<crate::lyrics::Lyrics>>> {
         if let Some(found) = self.lyrics.get(&song.id) {
-            return found.clone();
+            return found;
         }
         self.lyrics.insert(song.id.clone(), None);
         let provider = self.sources.provider(song.id.source());
@@ -5013,7 +5352,10 @@ impl Main {
     fn start(&mut self, song: Track, decoded: Decoded, cx: &mut Context<Self>) {
         let Some(audio) = &mut self.audio else { return };
         audio.live = decoded.live;
-        audio.player.append(decoded.decoder);
+        audio.player.append(crate::audio_tap::TapSource::new(
+            decoded.decoder,
+            audio.tap.clone(),
+        ));
         audio.player.play();
         self.track_started(song, cx);
     }
@@ -5263,7 +5605,10 @@ impl Main {
         let Some(audio) = &self.audio else { return };
         match std::mem::take(&mut self.prefetch) {
             Prefetch::Ready(id, track) if id == next.id && track.live.is_none() => {
-                audio.player.append(track.decoder);
+                audio.player.append(crate::audio_tap::TapSource::new(
+                    track.decoder,
+                    audio.tap.clone(),
+                ));
                 self.appended = Some(id);
             }
             other => self.prefetch = other,
@@ -6035,6 +6380,63 @@ impl Main {
                     .text_color(dim())
                     .child("Sends the song's artist, title, album and length to lrclib.net."),
             );
+        let visualizer = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(dim()).child("Visualizer"))
+            .child(div().flex().flex_wrap().gap_2().children(
+                config::ParticleShape::ALL.map(|shape| {
+                    let label = shape.label();
+                    button(
+                        label,
+                        label,
+                        cx.listener(move |this, _, _, cx| {
+                            this.settings.particles.shape = shape;
+                            this.save_settings(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .when(self.settings.particles.shape == shape, |d| {
+                        d.bg(glass_hover()).text_color(self.accent)
+                    })
+                }),
+            ))
+            .child(self.tick_box(
+                "viz-adaptive",
+                "Match visualizer colour to the theme and album",
+                self.settings.particles.album_hue,
+                |s| &mut s.particles.album_hue,
+                cx,
+            ))
+            .child(self.tick_box(
+                "viz-high-count",
+                "Full particle density (uncheck for half)",
+                self.settings.particles.high_count,
+                |s| &mut s.particles.high_count,
+                cx,
+            ))
+            .child(self.tick_box(
+                "viz-full-rate",
+                "Match the display's refresh rate",
+                self.settings.particles.full_rate,
+                |s| &mut s.particles.full_rate,
+                cx,
+            ))
+            .child(self.tick_box(
+                "viz-pause-unfocused",
+                "Pause visualizer when the window isn't focused",
+                self.settings.particles.pause_unfocused,
+                |s| &mut s.particles.pause_unfocused,
+                cx,
+            ))
+            .child(self.tick_box(
+                "viz-full-rate-unfocused",
+                "Keep the full frame rate when the window isn't focused",
+                self.settings.particles.full_rate_unfocused,
+                |s| &mut s.particles.full_rate_unfocused,
+                cx,
+            ));
         let discord = div()
                 .flex()
                 .flex_col()
@@ -6138,7 +6540,7 @@ impl Main {
             .pr_2();
         let body = match pane.tab {
             SettingsTab::Appearance => body.child(theme).child(font),
-            SettingsTab::Playback => body.child(lyrics),
+            SettingsTab::Playback => body.child(lyrics).child(visualizer),
             SettingsTab::Integrations => body.child(discord),
             SettingsTab::Shortcuts => body.child(self.shortcuts_view(cx)),
             SettingsTab::Interface => body.child(
@@ -6655,6 +7057,7 @@ impl Main {
     /// "Where's your music?": one row per kind of source, each opening its own sign-in.
     fn welcome_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::provider::SourceKind;
+        let adding = self.sources.active().is_some();
         let choice = |id: &'static str,
                       label: &'static str,
                       note: Option<&'static str>,
@@ -6701,7 +7104,11 @@ impl Main {
                                 .child("LARPlayer"),
                         ),
                     )
-                    .child(div().text_color(dim()).child("Where's your music?"))
+                    .child(div().text_color(dim()).child(if adding {
+                        "Which source do you want to add?"
+                    } else {
+                        "Where's your music?"
+                    }))
                     .child(choice(
                         "welcome-local",
                         "Local library",
@@ -6729,6 +7136,22 @@ impl Main {
                     ))
                     .when(!self.status.is_empty(), |d| {
                         d.child(div().text_color(self.accent).child(self.status.clone()))
+                    })
+                    .when(adding, |d| {
+                        d.child(
+                            div()
+                                .id("welcome-back")
+                                .text_xs()
+                                .text_color(dim())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(text()))
+                                .child("← Back")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.welcome = false;
+                                    this.status = SharedString::default();
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
     }
@@ -6942,7 +7365,81 @@ impl Main {
 
 
     /// The list of sources, with add, sign-out and unavailable cleanup.
-    fn source_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn source_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let card = div()
+            .occlude()
+            .w(px(260.))
+            .p_1()
+            .rounded_md()
+            .bg(panel())
+            .border_1()
+            .border_color(glass_hover())
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if !this.on_source_button {
+                    this.close_source_menu();
+                    cx.notify();
+                }
+            }))
+            .flex()
+            .flex_col()
+            .gap_1();
+        if let Some(info) = self
+            .confirm_remove_source
+            .as_ref()
+            .and_then(|id| self.sources.list().into_iter().find(|s| &s.id == id))
+        {
+            let remove_id = info.id.clone();
+            return card
+                .p_2()
+                .gap_2()
+                .child(
+                    div()
+                        .font_weight(weight(FontWeight::SEMIBOLD, true))
+                        .truncate()
+                        .child(format!("Remove {}?", info.name)),
+                )
+                .child(div().text_xs().text_color(dim()).child(format!(
+                    "{} — you'll need to add or sign in again.",
+                    info.kind.name()
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            button(
+                                "source-remove-cancel",
+                                "Cancel",
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_remove_source = None;
+                                    cx.notify();
+                                }),
+                            )
+                            .flex_1()
+                            .flex()
+                            .justify_center(),
+                        )
+                        .child(
+                            button(
+                                "source-remove-confirm",
+                                "Remove",
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_source(&remove_id, cx);
+                                }),
+                            )
+                            .flex_1()
+                            .flex()
+                            .justify_center()
+                            .text_color(self.accent)
+                            .font_weight(weight(FontWeight::SEMIBOLD, true)),
+                        ),
+                )
+                .into_any_element();
+        }
         let rows = self
             .sources
             .list()
@@ -6984,12 +7481,13 @@ impl Main {
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.remove_source(&remove_id, cx);
+                                this.confirm_remove_source = Some(remove_id.clone());
+                                cx.notify();
                             })),
                     )
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         cx.stop_propagation();
-                        this.source_menu_open = false;
+                        this.close_source_menu();
                         if usable {
                             this.switch_source(&id, cx);
                         } else if kind == crate::provider::SourceKind::Tidal {
@@ -7026,40 +7524,9 @@ impl Main {
             .iter()
             .any(|info| info.problem.is_some());
         // The deferred panel overlaps both sidebar links and interactive Home cards.
-        div()
-            .occlude()
-            .w(px(260.))
-            .p_1()
-            .rounded_md()
-            .bg(panel())
-            .border_1()
-            .border_color(glass_hover())
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if !this.on_source_button {
-                    this.source_menu_open = false;
-                    cx.notify();
-                }
-            }))
-            .flex()
-            .flex_col()
-            .gap_1()
+        card
             .children(rows)
             .child(div().h_px().bg(glass()))
-            .child(
-                div()
-                    .id("source-add-local")
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(glass()))
-                    .child("Add local library…")
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.source_menu_open = false;
-                        this.pick_local_folder(cx);
-                    })),
-            )
             .child(
                 div()
                     .id("source-add")
@@ -7068,52 +7535,10 @@ impl Main {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|s| s.bg(glass()))
-                    .child("Add Subsonic server…")
+                    .child("Add source…")
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.source_menu_open = false;
-                        this.show_login(None, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("source-add-tidal")
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(glass()))
-                    .child("Add Tidal account…")
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.source_menu_open = false;
-                        this.start_tidal_login(cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("source-add-spotify")
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(glass()))
-                    .child("Add Spotify account…")
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.source_menu_open = false;
-                        this.start_spotify_login(cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("source-add-youtube")
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(glass()))
-                    .child("Add YouTube Music account…")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.source_menu_open = false;
-                        this.start_youtube_login(cx);
+                        cx.stop_propagation();
+                        this.show_welcome(cx);
                     })),
             )
             .when(rescannable, |d| {
@@ -7127,7 +7552,7 @@ impl Main {
                         .hover(|s| s.bg(glass()))
                         .child(refresh_label)
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            this.source_menu_open = false;
+                            this.close_source_menu();
                             this.rescan(cx);
                         })),
                 )
@@ -7143,7 +7568,7 @@ impl Main {
                         .hover(|s| s.bg(glass()))
                         .child("Spotify's own player…")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.source_menu_open = false;
+                            this.close_source_menu();
                             this.show_soloist_setup(spotify.id().clone(), window, cx);
                         })),
                 )
@@ -7158,8 +7583,11 @@ impl Main {
                     .hover(|s| s.bg(glass()))
                     .child("Sign out of this source")
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.source_menu_open = false;
-                        this.logout(cx);
+                        cx.stop_propagation();
+                        if let Some(id) = this.sources.active_id().cloned() {
+                            this.confirm_remove_source = Some(id);
+                            cx.notify();
+                        }
                     })),
             )
             .when(has_problems, |d| {
@@ -7173,7 +7601,7 @@ impl Main {
                         .hover(|s| s.bg(glass()))
                         .child("Remove unavailable sources")
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            this.source_menu_open = false;
+                            this.close_source_menu();
                             if let Err(e) = this.sources.remove_unavailable() {
                                 this.status = format!("Couldn't remove sources: {e:#}").into();
                             }
@@ -7185,6 +7613,7 @@ impl Main {
                         })),
                 )
             })
+            .into_any_element()
     }
 
     /// Back link, title and status, the gallery's Albums/Tracks tabs, and the layout switch.
@@ -7377,7 +7806,7 @@ impl Main {
                         Ok(()) => {}
                     }
                     cx.notify();
-                    let feed = this.home_cache.get(&source)?;
+                    let feed = this.home_cache.peek(&source)?;
                     feed.quick_picks.is_empty().then(|| this.sources.provider(&source)).flatten()
                 })
                 .ok()
@@ -9696,6 +10125,12 @@ struct Shell {
     native_failed: bool,
     #[cfg(windows)]
     native_look: Option<XrbLook>,
+    #[cfg(windows)]
+    native_particles: Option<crate::particles::native::Layer>,
+    #[cfg(windows)]
+    particles_failed: bool,
+    #[cfg(windows)]
+    soloist_loopback: Option<(u32, crate::audio_tap::loopback::Loopback)>,
     /// The wave frame last drawn on the Metal layer: logical size, look and wave moment.
     #[cfg(target_os = "macos")]
     xrb_wave_key: Option<((u32, u32), XrbLook, u32)>,
@@ -9792,6 +10227,7 @@ impl Shell {
                 // CPU from 3 s in, once the layers and shaders are made.
                 let mut cpu_start = None;
                 let seconds = if mode == "verify" { 2 } else { 10 };
+                let mut before = None;
                 while start.elapsed() < Duration::from_secs(seconds) {
                     cx.background_executor().timer(Duration::from_millis(22)).await;
                     if cpu_start.is_none() && start.elapsed() >= Duration::from_secs(3) {
@@ -9799,6 +10235,12 @@ impl Shell {
                     }
                     if mode == "redraw" {
                         this.update(cx, |_, cx| cx.notify()).unwrap();
+                    }
+                    if mode == "verify" && before.is_none() && start.elapsed() >= Duration::from_secs(1) {
+                        before = this.update_in(cx, |shell, window, _| {
+                            window.resize(size(px(1500.), px(900.)));
+                            shell.native_wave.as_ref().map(|l| (l.size, l.chains()))
+                        }).unwrap();
                     }
                 }
                 this.update_in(cx, |shell, window, cx| {
@@ -9811,7 +10253,11 @@ impl Shell {
                         assert!(shell.bench_updates > shell.bench_frames, "bubble animation redrew the UI");
                     }
                     if mode == "verify" {
-                        assert!(shell.native_wave.is_some(), "native XRB validation failed");
+                        let layer = shell.native_wave.as_ref().expect("native XRB validation failed");
+                        let (size, chains) = before.expect("no XRB layer to resize");
+                        assert_ne!(layer.size, size, "the layer didn't follow the window");
+                        // A new chain shows the desktop, or a second wave over the first, until it settles.
+                        assert!(layer.chains() == chains, "resizing replaced the layer's swap chains");
                     }
                     eprintln!(
                         "{mode}: {} shell renders in {:?}, {:?} of CPU ({:?} on the UI thread) in the last {:?}, native XRB: {}, Aero layers: {}",
@@ -9876,7 +10322,9 @@ impl Shell {
                 let Ok(frame) = this.update_in(cx, |this, window, cx| {
                     #[cfg(windows)]
                     {
-                        native_wave = this.native_wave.is_some() || this.aero_external;
+                        native_wave = this.native_wave.is_some()
+                            || this.aero_external
+                            || this.native_particles.is_some();
                     }
                     let main = this.main.read(cx);
                     let settings = &main.settings;
@@ -9884,6 +10332,33 @@ impl Shell {
                     {
                         if !window.is_visible() {
                             return TICK;
+                        }
+                        if main.visualizer_open() && this.native_particles.is_some() {
+                            let active = window.is_window_active();
+                            let v = settings.particles;
+                            let playing = if main.remote {
+                                main.soloist.as_ref().is_some_and(|s| s.player().position().1)
+                            } else {
+                                main.audio
+                                    .as_ref()
+                                    .is_some_and(|a| !a.player.is_paused() && !a.player.empty())
+                            };
+                            if !active && v.pause_unfocused {
+                                return TICK;
+                            }
+                            if !active && !v.full_rate_unfocused {
+                                return Duration::from_nanos(33_333_333);
+                            }
+                            if v.full_rate {
+                                return window
+                                    .refresh_interval(cx)
+                                    .unwrap_or(Duration::from_nanos(16_666_667));
+                            }
+                            return if playing {
+                                Duration::from_nanos(22_222_222)
+                            } else {
+                                Duration::from_nanos(66_666_667)
+                            };
                         }
                         if settings.theme == Theme::Xrb
                             && this.native_wave.is_some()
@@ -10072,6 +10547,12 @@ impl Shell {
             native_failed: std::env::var_os("LARPLAYER_SOFTWARE_XRB").is_some(),
             #[cfg(windows)]
             native_look: None,
+            #[cfg(windows)]
+            native_particles: None,
+            #[cfg(windows)]
+            particles_failed: false,
+            #[cfg(windows)]
+            soloist_loopback: None,
             #[cfg(target_os = "macos")]
             xrb_wave_key: None,
         }
@@ -10340,6 +10821,10 @@ impl Shell {
             return;
         }
         let underlay_drives = self.backdrop_external;
+        #[cfg(windows)]
+        if self.main.read(cx).visualizer_open() {
+            self.tick_particles(window, cx);
+        }
         let main = self.main.read(cx);
         if main.settings.theme == Theme::Aero {
             return self.tick_aero(window, cx);
@@ -10355,7 +10840,7 @@ impl Shell {
         #[cfg(windows)]
         if self.native_wave.is_some() {
             self.advance_wave(if moving { xrb::pace(look) } else { 0. });
-            if moving || self.xrb_native.t < 1. || self.native_wave.as_ref().is_some_and(|l| l.resize_due()) {
+            if moving || self.xrb_native.t < 1. {
                 if !self.present_wave(window, cx, true) {
                     cx.notify();
                 }
@@ -10449,6 +10934,127 @@ impl Shell {
             .as_mut()
             .unwrap()
             .draw(&mut wave, self.wave_t, look, bg)
+    }
+
+    #[cfg(windows)]
+    fn sync_soloist_loopback(&mut self, cx: &App) {
+        let main = self.main.read(cx);
+        let soloist = main
+            .remote
+            .then(|| main.soloist.as_ref())
+            .flatten()
+            .and_then(|s| s.player().pid().map(|pid| (pid, s.player().volume_percent())));
+        match soloist {
+            Some((pid, pct)) if main.visualizer_open() => {
+                if self.soloist_loopback.as_ref().is_none_or(|(p, _)| *p != pid) {
+                    let tap = main.tap.clone();
+                    self.soloist_loopback = Some((
+                        pid,
+                        crate::audio_tap::loopback::Loopback::start(
+                            pid,
+                            tap,
+                            pct,
+                            main.settings.volume,
+                        ),
+                    ));
+                } else if let Some((_, lb)) = &self.soloist_loopback {
+                    lb.set_volume_percent(pct, main.settings.volume);
+                }
+            }
+            _ => {
+                self.soloist_loopback = None;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn tick_particles(&mut self, window: &Window, cx: &App) {
+        if self.native_particles.is_none() || self.particles_failed {
+            return;
+        }
+        let _ = self.present_particles(window, cx, true);
+    }
+
+    #[cfg(windows)]
+    fn present_particles(&mut self, window: &Window, cx: &App, tick: bool) -> bool {
+        match self.try_present_particles(window, cx, tick) {
+            Ok(()) => {
+                #[cfg(test)]
+                if tick {
+                    self.bench_updates += 1;
+                }
+                true
+            }
+            Err(error) => {
+                eprintln!("Particle underlay unavailable: {error:#}");
+                self.native_particles = None;
+                self.particles_failed = true;
+                false
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn try_present_particles(&mut self, window: &Window, cx: &App, tick: bool) -> Result<()> {
+        self.sync_soloist_loopback(cx);
+        let main = self.main.read(cx);
+        let bounds = main.visualizer_bounds.get();
+        let logical = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if logical.0 < 8. || logical.1 < 8. {
+            return Ok(());
+        }
+        let scale_factor = window.scale_factor();
+        let pixels = |v: f32| (v * scale_factor).round().max(1.) as u32;
+        let origin = (
+            (f32::from(bounds.origin.x) * scale_factor).round() as i32,
+            (f32::from(bounds.origin.y) * scale_factor).round() as i32,
+        );
+        let size = (pixels(logical.0), pixels(logical.1));
+
+        let reset = self
+            .native_particles
+            .as_ref()
+            .is_none_or(|l| !l.current());
+        if !tick && !reset {
+            if let Some(layer) = self.native_particles.as_mut() {
+                layer.resize(size, origin)?;
+            }
+            return Ok(());
+        }
+        if reset {
+            self.native_particles = None;
+            self.native_particles = Some(crate::particles::native::Layer::new(window, size)?);
+        }
+        self.native_particles.as_mut().unwrap().resize(size, origin)?;
+
+        let look = main.settings.particles;
+        let accent = gpui::Hsla::from(main.backdrop.to.accent);
+        let (hue, sat) = if look.album_hue {
+            match main.settings.theme {
+                Theme::Aero => (
+                    aero::Paint::new(main.settings.aero, (accent.s > 0.1).then_some(accent.h)).back,
+                    1.0,
+                ),
+                Theme::Xrb => {
+                    let c = xrb::own(main.settings.xrb).unwrap_or(accent);
+                    (c.h, (c.s / 0.5).min(1.0))
+                }
+                Theme::Album => (accent.h, (accent.s / 0.5).min(1.0)),
+            }
+        } else {
+            (look.hue, 1.0)
+        };
+        let tap = Some(&main.tap);
+        let moving = !look.pause_unfocused || window.is_window_active();
+        let uniforms = main.particles.borrow_mut().step(
+            look,
+            (hue, sat),
+            tap,
+            moving,
+            logical,
+            scale_factor,
+        );
+        self.native_particles.as_mut().unwrap().render(&uniforms)
     }
 
     /// Moves the XRB wave on by the time since it last moved, at `speed` (0 holds it).
@@ -10801,6 +11407,18 @@ impl Render for Shell {
                 theme == Theme::Xrb && !self.native_failed && self.present_wave(window, cx, false);
             if !use_layer {
                 self.native_wave = None;
+            }
+            let viz_open = {
+                let main = self.main.read(cx);
+                let b = main.visualizer_bounds.get();
+                main.visualizer_open() && f32::from(b.size.width) >= 8. && f32::from(b.size.height) >= 8.
+            };
+            let use_particles = viz_open
+                && !self.particles_failed
+                && self.present_particles(window, cx, false);
+            if !use_particles {
+                self.native_particles = None;
+                self.soloist_loopback = None;
             }
             let external = use_layer || aero_external;
             if external != self.backdrop_external {
@@ -12418,5 +13036,93 @@ mod round_cover_tests {
         let mut pixels = image::RgbaImage::from_pixel(40, 20, image::Rgba([9, 9, 9, 255]));
         clear_outside_circle(&mut pixels);
         assert_eq!([pixels.get_pixel(20, 10).0[3], pixels.get_pixel(10, 0).0[3], pixels.get_pixel(0, 10).0[3]], [255, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod memory_cache_tests {
+    use super::*;
+
+    fn test_cover(bytes: Vec<u8>) -> Cover {
+        Cover {
+            image: Arc::new(Image::from_bytes(gpui::ImageFormat::Png, bytes)),
+            colors: None,
+        }
+    }
+
+    #[test]
+    fn cover_pixels_remove_and_clear_reclaim_bytes() {
+        COVER_PIXELS.with_borrow_mut(|cache| {
+            cache.clear();
+            let px_a = Arc::new(image::RgbaImage::new(16, 16));
+            let px_b = Arc::new(image::RgbaImage::new(16, 16));
+            cache.insert(10, px_a.clone());
+            cache.insert(11, px_b);
+            assert_eq!(cache.bytes, 2 * 16 * 16 * 4);
+            // `remove` drops both the regular id (`10`) and circle-masked twin (`10 ^ 1 == 11`).
+            cache.remove(10);
+            assert_eq!(cache.bytes, 0);
+            assert!(cache.entries.is_empty());
+
+            cache.insert(20, px_a);
+            cache.clear();
+            assert_eq!(cache.bytes, 0);
+        });
+    }
+
+    #[test]
+    fn cover_cache_lru_and_retain_release_unused_assets() {
+        let mut cache = CoverCache::default();
+        let src_a = SourceId::from("a");
+        let src_b = SourceId::from("b");
+        let k1 = CoverKey::new(src_a.clone(), "1");
+        let k2 = CoverKey::new(src_a, "2");
+        let k3 = CoverKey::new(src_b, "3");
+        let c1 = test_cover(vec![1]);
+        let c2 = test_cover(vec![2]);
+        let c1_dup = test_cover(vec![1]);
+        let id1 = c1.image.id;
+        let id2 = c2.image.id;
+
+        let mut released = Vec::new();
+        cache.insert_with((k1.clone(), 128), CoverState::Ready(c1), 2, |c| released.push(c.image.id));
+        cache.insert_with((k2.clone(), 128), CoverState::Ready(c2), 2, |c| released.push(c.image.id));
+        // Touch k1 so k2 is oldest, then insert k3 exceeding limit 2.
+        assert!(cache.touch_state(&(k1.clone(), 128)).is_some());
+        cache.insert_with((k3.clone(), 128), CoverState::Ready(c1_dup), 2, |c| {
+            released.push(c.image.id);
+        });
+        assert_eq!(released, vec![id2]);
+
+        // k1 and k3 share identical image bytes (id1); keeping k1 must not release id1 yet.
+        released.clear();
+        cache.insert_with((k2.clone(), 128), CoverState::Loading, 4, |c| released.push(c.image.id));
+        cache.retain_ready_with(&[k1.clone(), k2.clone()], |c| released.push(c.image.id));
+        assert!(released.is_empty());
+        assert!(cache.peek(&(k1, 128)).is_some());
+        assert!(cache.peek(&(k2, 128)).is_none(), "Loading slots must not be retained across switches");
+
+        cache.retain_ready_with(&[], |c| released.push(c.image.id));
+        assert_eq!(released, vec![id1]);
+    }
+
+    #[test]
+    fn home_and_lyrics_caches_enforce_bounds() {
+        let mut homes = HomeCache::default();
+        for name in ["a", "b", "c"] {
+            homes.insert(SourceId::from(name), crate::provider::HomeFeed::default());
+        }
+        assert!(homes.peek(&SourceId::from("a")).is_none());
+        assert!(homes.peek(&SourceId::from("b")).is_some());
+        assert!(homes.peek(&SourceId::from("c")).is_some());
+
+        let mut lyrics = LyricsCache::default();
+        let src = SourceId::from("s");
+        for i in 0..40 {
+            lyrics.insert(TrackId::new(src.clone(), format!("{i}")), Some(None));
+        }
+        assert!(lyrics.entries.len() <= LyricsCache::LIMIT);
+        assert!(lyrics.get(&TrackId::new(src.clone(), "0")).is_none());
+        assert!(lyrics.get(&TrackId::new(src, "39")).is_some());
     }
 }

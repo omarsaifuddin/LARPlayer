@@ -569,7 +569,11 @@ impl Main {
             .when(!rail, |d| d.child(div().text_color(dim()).child("▾")))
             .on_hover(cx.listener(|this, hovered: &bool, _, _| this.on_source_button = *hovered))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.source_menu_open = !this.source_menu_open;
+                if this.source_menu_open {
+                    this.close_source_menu();
+                } else {
+                    this.source_menu_open = true;
+                }
                 cx.notify();
             }));
         div()
