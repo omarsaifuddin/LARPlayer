@@ -11,10 +11,10 @@ repository = "https://github.com/omarsaifuddin/LARPlayer"
 futures = "0.3"
 # The system's IANA time zone, which Spotify's home page asks for.
 jiff = "0.2"
-# Our shader library (its own repository), on the vendored GPUI below.
-gpui-webgl = { git = "https://github.com/omarsaifuddin/gpui-webgl", rev = "53ccf4d" }
-# GPUI's platform backends are only published in its git repo: pin a commit.
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f" }
+# Our shader library (its own repository), on our GPUI fork below.
+gpui-webgl = { git = "https://github.com/omarsaifuddin/gpui-webgl", rev = "751fee4" }
+# Our GPUI fork (windows-paint-surface branch on top of upstream main).
+gpui = { git = "https://github.com/omarsaifuddin/gpui", rev = "25cb2216" }
 anyhow = "1"
 aes = "0.9"
 base64 = "0.23"
@@ -73,20 +73,18 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 # The XRB wave drawn directly on its own Metal layer beneath GPUI (mac_xrb).
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLArgument", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes"] }
 objc2-media-player = { version = "0.3.2", default-features = false, features = ["std", "block2", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "MPNowPlayingInfoCenter", "MPMediaItem"] }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f", features = ["runtime_shaders", "font-kit"] }
+gpui_platform = { git = "https://github.com/omarsaifuddin/gpui", rev = "25cb2216", features = ["runtime_shaders", "font-kit"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f" }
+gpui_platform = { git = "https://github.com/omarsaifuddin/gpui", rev = "25cb2216" }
 
 # LiquidGlass's own WebGL shaders, run on GPUI's D3D11 device for the Aero bubbles.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "Media", "Win32_Foundation", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_System_WinRT_Media", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 # The window's HWND, to give it the theme's icon (already in the tree through GPUI).
 raw-window-handle = "0.6"
-# The patched D3D11 renderer's device and external images (vendor/gpui).
-gpui_renderer_d3d11 = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f" }
-# The Windows platform with GPUI's wgpu renderer as well (CANDYCANE_RENDERER=wgpu).
-gpui_platform_windows = { git = "https://github.com/zed-industries/gpui", rev = "569d7cb873edffc25e47794f0c240c07bc01703f", features = ["wgpu"] }
+# The D3D11 renderer's device and external DirectComposition layers (windows-paint-surface branch).
+gpui_renderer_d3d11 = { git = "https://github.com/omarsaifuddin/gpui", rev = "25cb2216" }
 
 # Audio decoding is too slow unoptimised: optimise dependencies even in dev.
 [profile.dev.package."*"]
@@ -114,48 +112,5 @@ ui-tests = ["gpui/test-support"]
 name = "LARPlayer"
 path = "src/main.rs"
 
-# GPUI with LARPlayer's patches (vendor/gpui, from rev 569d7cb): its renderers lend their GPU
-# device and draw app-rendered textures as images, for the liquid glass bubbles.
-[patch."https://github.com/zed-industries/gpui"]
-derive_refineable = { path = "vendor/gpui/crates/refineable/derive_refineable" }
-gpui = { path = "vendor/gpui/crates/gpui" }
-gpui_macros = { path = "vendor/gpui/crates/gpui_macros" }
-gpui_platform = { path = "vendor/gpui/crates/gpui_platform" }
-gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple" }
-gpui_platform_ios = { path = "vendor/gpui/crates/gpui_platform_ios" }
-gpui_platform_linux = { path = "vendor/gpui/crates/gpui_platform_linux" }
-gpui_platform_macos = { path = "vendor/gpui/crates/gpui_platform_macos" }
-gpui_platform_web = { path = "vendor/gpui/crates/gpui_platform_web" }
-gpui_platform_windows = { path = "vendor/gpui/crates/gpui_platform_windows" }
-gpui_renderer_d3d11 = { path = "vendor/gpui/crates/gpui_renderer_d3d11" }
-gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu" }
-gpui_scheduler = { path = "vendor/gpui/crates/gpui_scheduler" }
-gpui_shared_string = { path = "vendor/gpui/crates/gpui_shared_string" }
-gpui_util = { path = "vendor/gpui/crates/gpui_util" }
-http_client = { path = "vendor/gpui/crates/http_client" }
-refineable = { path = "vendor/gpui/crates/refineable" }
-sum_tree = { path = "vendor/gpui/crates/sum_tree" }
-
-# gpui-webgl depends on the GPUI branch with GPU surfaces; use the vendored copy (a superset).
-[patch."https://github.com/omarsaifuddin/gpui-paint-surface"]
-derive_refineable = { path = "vendor/gpui/crates/refineable/derive_refineable" }
-gpui = { path = "vendor/gpui/crates/gpui" }
-gpui_macros = { path = "vendor/gpui/crates/gpui_macros" }
-gpui_platform = { path = "vendor/gpui/crates/gpui_platform" }
-gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple" }
-gpui_platform_ios = { path = "vendor/gpui/crates/gpui_platform_ios" }
-gpui_platform_linux = { path = "vendor/gpui/crates/gpui_platform_linux" }
-gpui_platform_macos = { path = "vendor/gpui/crates/gpui_platform_macos" }
-gpui_platform_web = { path = "vendor/gpui/crates/gpui_platform_web" }
-gpui_platform_windows = { path = "vendor/gpui/crates/gpui_platform_windows" }
-gpui_renderer_d3d11 = { path = "vendor/gpui/crates/gpui_renderer_d3d11" }
-gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu" }
-gpui_scheduler = { path = "vendor/gpui/crates/gpui_scheduler" }
-gpui_shared_string = { path = "vendor/gpui/crates/gpui_shared_string" }
-gpui_util = { path = "vendor/gpui/crates/gpui_util" }
-http_client = { path = "vendor/gpui/crates/http_client" }
-refineable = { path = "vendor/gpui/crates/refineable" }
-sum_tree = { path = "vendor/gpui/crates/sum_tree" }
-
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple", features = ["test-support", "runtime_shaders"] }
+gpui_renderer_metal = { git = "https://github.com/omarsaifuddin/gpui", rev = "25cb2216", features = ["test-support", "runtime_shaders"] }

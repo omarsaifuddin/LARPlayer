@@ -118,7 +118,7 @@ impl ShelfScroll {
             );
         }
         result.on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
-            let delta = event.delta.pixel_delta(window.line_height());
+            let delta = event.delta.pixel_delta(window.line_height(), window.viewport_size());
             if delta.x.abs() > delta.y.abs() {
                 if scroll.shift(delta.x, event.delta.precise()) { cx.notify(); }
                 cx.stop_propagation();
