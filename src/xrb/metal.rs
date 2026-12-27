@@ -54,7 +54,7 @@ fn wave_pixels() -> anyhow::Result<()> {
         AlphaMode, ContentMask, Corners, DevicePixels, PaintSurface, PlatformHeadlessRenderer,
         ScaledPixels,
     };
-    use gpui_platform_apple::metal_renderer::MetalHeadlessRenderer;
+    use gpui_renderer_metal::MetalHeadlessRenderer;
     let mut renderer = MetalHeadlessRenderer::new()?;
     let mut shown = Shown::default();
     let mut wave = Wave::default();

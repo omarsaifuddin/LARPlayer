@@ -661,22 +661,9 @@ pub fn lens_image(src: &image::RgbaImage, scale: f32, offset: (f32, f32), b: &Bu
 }
 
 /// The bubbles' live glass, painted before their soap film so the film sits over it.
-/// Each bubble is a clear glass disc that samples whatever the frame has drawn under it.
+/// Currently a no-op on macOS until `PaintLiquidGlass` is ported to `gpui_renderer_metal`.
 #[cfg(target_os = "macos")]
-pub fn paint_glass(bubbles: &[Bubble], origin: gpui::Point<Pixels>, window: &mut Window) {
-    use gpui::{LiquidGlassVariant, PaintLiquidGlass};
-    for b in bubbles {
-        window.paint_liquid_glass(PaintLiquidGlass {
-            bounds: Bounds::new(
-                point(origin.x + px(b.x - b.r), origin.y + px(b.y - b.r)),
-                size(px(2. * b.r), px(2. * b.r)),
-            ),
-            corner_radius: px(b.r),
-            variant: LiquidGlassVariant::Clear,
-            interaction: 0.0,
-        });
-    }
-}
+pub fn paint_glass(_bubbles: &[Bubble], _origin: gpui::Point<Pixels>, _window: &mut Window) {}
 
 /// The bubbles over whatever's painted, `origin` being the window's top left: each one's
 /// lens, if it has one, under its film, darkened by `dim` (see `sprite`).
