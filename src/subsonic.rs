@@ -381,10 +381,11 @@ impl Client {
         Ok((serde_json::from_value(playlist.clone())?, list(&playlist["entry"])?))
     }
 
-    pub fn create_playlist(&self, name: &str, songs: &[&str]) -> Result<()> {
+    pub fn create_playlist(&self, name: &str, songs: &[&str]) -> Result<String> {
         let mut query = vec![("name", name)];
         query.extend(songs.iter().map(|id| ("songId", *id)));
-        self.get("createPlaylist", &query).map(|_| ())
+        let resp = self.get("createPlaylist", &query)?;
+        Ok(resp["playlist"]["id"].as_str().unwrap_or_default().to_owned())
     }
 
     pub fn update_playlist(&self, id: &str, name: Option<&str>, add: &[&str], remove: &[usize]) -> Result<()> {
@@ -700,9 +701,10 @@ impl Provider for SubsonicProvider {
         ))
     }
 
-    fn create_playlist(&self, name: &str, songs: &[TrackId]) -> Result<()> {
+    fn create_playlist(&self, name: &str, songs: &[TrackId]) -> Result<PlaylistId> {
         let ids: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
-        self.client.create_playlist(name, &ids)
+        let id = self.client.create_playlist(name, &ids)?;
+        Ok(PlaylistId::new(self.id.clone(), id))
     }
 
     fn remove_playlist_entry(&self, id: &PlaylistId, row: &crate::provider::PlaylistRemoval) -> Result<()> {
@@ -897,6 +899,7 @@ fn neutral_results(found: Found, source: &SourceId) -> SearchResults {
             .into_iter()
             .map(|song| neutral_track(song, source))
             .collect(),
+        videos: Vec::new(),
     }
 }
 

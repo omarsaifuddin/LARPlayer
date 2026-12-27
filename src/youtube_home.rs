@@ -42,6 +42,18 @@ pub async fn home(api: &YtMusic, source: &SourceId, sink: &mut dyn FnMut(HomeFee
     let mut answer = api
         .execute("browse", Client::Music, json!({ "browseId": HOME }))
         .await?;
+    if api.is_authenticated() && is_logged_out(&answer) {
+        // InnerTube silently serves the generic signed-out pop feed when Google's short-lived
+        // PSIDTS cookies drift. Rotate once and retry before giving up.
+        let _ = api.rotate_cookies().await;
+        answer = api
+            .execute("browse", Client::Music, json!({ "browseId": HOME }))
+            .await?;
+        anyhow::ensure!(
+            !is_logged_out(&answer),
+            "YouTube Music session expired — sign in again to load your personalized feed"
+        );
+    }
     let mut whole = HomeFeed::default();
     gather(&answer, source, &mut whole);
     let mut opening = !opened(&whole);
@@ -68,6 +80,27 @@ pub async fn home(api: &YtMusic, source: &SourceId, sink: &mut dyn FnMut(HomeFee
     }
     sink(arranged(&whole, false));
     Ok(())
+}
+
+/// Checks InnerTube's `responseContext.serviceTrackingParams` for `logged_in == "0"`,
+/// which YouTube Music returns when it silently falls back to a signed-out generic feed.
+fn is_logged_out(answer: &Value) -> bool {
+    answer
+        .at(&["responseContext", "serviceTrackingParams"])
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|service| {
+            service
+                .get("params")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .any(|param| {
+            param.str_at(&["key"]).as_deref() == Some("logged_in")
+                && param.str_at(&["value"]).as_deref() == Some("0")
+        })
 }
 
 /// Whether the shelves the page opens with are all in.
@@ -379,4 +412,30 @@ async fn next(
         .find_map(|item| item.str_at(&["nextRadioContinuationData", "continuation"]))
         .map(str::to_string);
     Ok((tracks, next))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_signed_out_home_response() {
+        let out = json!({
+            "responseContext": {
+                "serviceTrackingParams": [
+                    { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": "0" }] }
+                ]
+            }
+        });
+        let signed_in = json!({
+            "responseContext": {
+                "serviceTrackingParams": [
+                    { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": "1" }] }
+                ]
+            }
+        });
+        assert!(is_logged_out(&out));
+        assert!(!is_logged_out(&signed_in));
+        assert!(!is_logged_out(&json!({})));
+    }
 }

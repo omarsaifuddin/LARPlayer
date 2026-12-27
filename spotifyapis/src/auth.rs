@@ -28,6 +28,8 @@ const CALLBACK_LIMIT: u64 = 8192;
 
 const SCOPES: &[&str] = &[
     "app-remote-control",
+    "playlist-modify-private",
+    "playlist-modify-public",
     "playlist-read-collaborative",
     "playlist-read-private",
     "streaming",

@@ -582,7 +582,7 @@ impl TidalClient {
         }
     }
 
-    fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+    fn get_with_etag(&self, path: &str, query: &[(&str, String)]) -> Result<(Value, Option<String>)> {
         let response = self.exchange(path, |token, country| {
             let mut request = signed(self.agent.get(format!("{API}{path}")), token, country);
             for (key, value) in query {
@@ -590,27 +590,60 @@ impl TidalClient {
             }
             Ok(request.call()?)
         })?;
-        response
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let value = response
             .into_body()
             .read_json()
+            .with_context(|| format!("cannot read the Tidal answer for {path}"))?;
+        Ok((value, etag))
+    }
+
+    fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        Ok(self.get_with_etag(path, query)?.0)
+    }
+
+    fn post_form_with_etag(
+        &self,
+        path: &str,
+        form: &[(&str, &str)],
+        etag: Option<&str>,
+    ) -> Result<Value> {
+        let response = self.exchange(path, |token, country| {
+            let mut request = signed(self.agent.post(format!("{API}{path}")), token, country);
+            if let Some(etag) = etag {
+                request = request.header("If-None-Match", etag);
+            }
+            Ok(request.send_form(form.iter().copied())?)
+        })?;
+        let text = response.into_body().read_to_string().unwrap_or_default();
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str(&text)
             .with_context(|| format!("cannot read the Tidal answer for {path}"))
     }
 
     fn post_form(&self, path: &str, form: &[(&str, &str)]) -> Result<()> {
+        self.post_form_with_etag(path, form, None).map(|_| ())
+    }
+
+    fn delete_with_etag(&self, path: &str, etag: Option<&str>) -> Result<()> {
         self.exchange(path, |token, country| {
-            Ok(
-                signed(self.agent.post(format!("{API}{path}")), token, country)
-                    .send_form(form.iter().copied())?,
-            )
+            let mut request = signed(self.agent.delete(format!("{API}{path}")), token, country);
+            if let Some(etag) = etag {
+                request = request.header("If-None-Match", etag);
+            }
+            Ok(request.call()?)
         })?;
         Ok(())
     }
 
     fn delete(&self, path: &str) -> Result<()> {
-        self.exchange(path, |token, country| {
-            Ok(signed(self.agent.delete(format!("{API}{path}")), token, country).call()?)
-        })?;
-        Ok(())
+        self.delete_with_etag(path, None)
     }
 
     /// Pages a listing until it runs out, with `limit` rows a request.
@@ -870,6 +903,10 @@ impl Provider for TidalProvider {
         true
     }
 
+    fn can_add_to_playlists(&self) -> bool {
+        true
+    }
+
     fn playlists(&self) -> Result<Vec<crate::provider::Playlist>> {
         library::playlists(self)
     }
@@ -879,6 +916,44 @@ impl Provider for TidalProvider {
         id: &crate::provider::PlaylistId,
     ) -> Result<(crate::provider::Playlist, Vec<NeutralTrack>)> {
         library::open(self, id)
+    }
+
+    fn create_playlist(
+        &self,
+        name: &str,
+        songs: &[TrackId],
+    ) -> Result<crate::provider::PlaylistId> {
+        library::create_playlist(self, name, songs)
+    }
+
+    fn update_playlist(
+        &self,
+        id: &crate::provider::PlaylistId,
+        name: Option<&str>,
+        add: &[TrackId],
+    ) -> Result<()> {
+        library::update_playlist(self, id, name, add)
+    }
+
+    fn remove_playlist_entry(
+        &self,
+        id: &crate::provider::PlaylistId,
+        row: &crate::provider::PlaylistRemoval,
+    ) -> Result<()> {
+        library::remove_playlist_entry(self, id, row)
+    }
+
+    fn reorder_playlist(
+        &self,
+        id: &crate::provider::PlaylistId,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        library::reorder_playlist(self, id, from, to)
+    }
+
+    fn delete_playlist(&self, id: &crate::provider::PlaylistId) -> Result<()> {
+        library::delete_playlist(self, id)
     }
 
     fn has_home(&self) -> bool {
@@ -1016,7 +1091,7 @@ impl Provider for TidalProvider {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(SearchResults { artists, albums, tracks })
+        Ok(SearchResults { artists, albums, tracks, videos: Vec::new() })
     }
 
     fn starred(&self) -> Result<SearchResults> {
@@ -1035,6 +1110,7 @@ impl Provider for TidalProvider {
             // Saved albums have their own library page.
             albums: Vec::new(),
             tracks,
+            videos: Vec::new(),
         })
     }
 

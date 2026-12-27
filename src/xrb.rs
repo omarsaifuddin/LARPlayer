@@ -67,11 +67,11 @@ const FFD_Z_AMP: f32 = 0.06;
 
 // particles.js settings, tuned the same way. Their flow speed is particles-settings.js's
 // own, separate from the wave's.
-const PARTICLES: usize = 130;
+const PARTICLES: usize = 350;
 const PARTICLE_FLOW_SPEED: f32 = 0.18;
-const PARTICLE_OPACITY: f32 = 0.29;
-const PARTICLE_SIZE_BASE: f32 = 3.4;
-const PARTICLE_SIZE_VAR: f32 = 5.5;
+const PARTICLE_OPACITY: f32 = 0.75;
+const PARTICLE_SIZE_BASE: f32 = 2.6;
+const PARTICLE_SIZE_VAR: f32 = 1.5;
 
 // spline-reverse.js's PS3 constants.
 const B380_SIZE: usize = 0x2200;
@@ -763,7 +763,9 @@ mod tests {
         for _ in 0..500 {
             let seed = [rng.f32(), rng.f32(), rng.f32().powi(8) + 0.1];
             let (x, y, d, a) = sparkle(seed, rng.f32() * 1000., 0.75);
-            assert!(x.abs() <= 1. && y.abs() <= 0.38 && (3.9..=9.5).contains(&d) && a >= 0.);
+            let min_d = PARTICLE_SIZE_BASE + 0.1 * PARTICLE_SIZE_VAR - 1e-4;
+            let max_d = PARTICLE_SIZE_BASE + 1.1 * PARTICLE_SIZE_VAR + 1e-4;
+            assert!(x.abs() <= 1. && y.abs() <= 0.38 && (min_d..=max_d).contains(&d) && a >= 0.);
         }
     }
 

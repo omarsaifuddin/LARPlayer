@@ -257,7 +257,12 @@ impl YtMusic {
         };
         let visitor = held.as_str();
         let mut body = payload;
-        let context = client.context(visitor, &self.hl, &self.gl);
+        let mut context = client.context(visitor, &self.hl, &self.gl);
+        if authenticated
+            && let Some(page) = &self.page_id
+        {
+            context["user"]["onBehalfOfUser"] = json!(page);
+        }
         body.as_object_mut()
             .context("payload must be an object")?
             .insert("context".to_string(), context);
@@ -767,18 +772,25 @@ impl Authed {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The `SAPISIDHASH` authorization for `origin`, computed from the SAPISID cookie in
-    /// the store.
+    /// The `SAPISIDHASH` (+ 1P/3P variants when present) authorization for `origin`,
+    /// computed from the SAPISID cookies in the store.
     fn authorization(&self, origin: &str) -> Option<String> {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or(0);
-        let sapisid = sapisid(&self.store())?;
-        Some(format!(
-            "SAPISIDHASH {}",
-            sid_hash(timestamp, &sapisid, origin)
-        ))
+        let store = self.store();
+        let mut parts = Vec::new();
+        if let Some(sapisid) = sapisid(&store) {
+            parts.push(format!("SAPISIDHASH {}", sid_hash(timestamp, &sapisid, origin)));
+        }
+        if let Some(p1) = cookie_value(&store, "__Secure-1PAPISID") {
+            parts.push(format!("SAPISID1PHASH {}", sid_hash(timestamp, &p1, origin)));
+        }
+        if let Some(p3) = cookie_value(&store, "__Secure-3PAPISID") {
+            parts.push(format!("SAPISID3PHASH {}", sid_hash(timestamp, &p3, origin)));
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 
     /// Serializes and replaces the cookie file under one lock so older snapshots cannot finish last.
@@ -826,14 +838,16 @@ fn seed(header: &str) -> CookieStore {
     store
 }
 
-fn sapisid(store: &CookieStore) -> Option<String> {
+fn cookie_value(store: &CookieStore, name: &str) -> Option<String> {
     let origin = origin();
-    SAPISID.iter().find_map(|name| {
-        store
-            .get_request_values(&origin)
-            .find(|(found, _)| found == name)
-            .map(|(_, value)| value.to_string())
-    })
+    store
+        .get_request_values(&origin)
+        .find(|(found, _)| *found == name)
+        .map(|(_, value)| value.to_string())
+}
+
+fn sapisid(store: &CookieStore) -> Option<String> {
+    SAPISID.iter().find_map(|name| cookie_value(store, name))
 }
 
 fn origin() -> reqwest::Url {

@@ -182,6 +182,20 @@ impl Queue {
         Some((self.origin.as_ref()?, &self.tracks))
     }
 
+    pub fn rename_origin(&mut self, id: &crate::provider::PlaylistId, name: &str) {
+        if let Some(origin) = &mut self.origin
+            && origin.id == *id
+        {
+            origin.name = name.to_owned();
+        }
+    }
+
+    pub fn clear_origin(&mut self, id: &crate::provider::PlaylistId) {
+        if self.origin.as_ref().is_some_and(|p| p.id == *id) {
+            self.origin = None;
+        }
+    }
+
     /// Use the original row, including when a playlist contains a song twice.
     pub fn origin_index(&self) -> Option<usize> {
         self.origin.as_ref()?;

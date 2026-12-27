@@ -12,10 +12,11 @@ use spotifyapis::proto::extended_metadata::{
     SearchGenreMetadata, Track as TrackMessage,
 };
 use spotifyapis::proto::list_read_service::{AttributeKind, Attributes, ListEntity, ListProjection, ListQuery};
+use spotifyapis::proto::playlist_v2;
 
 use crate::provider::{
-    CoverKey, Genre, GenreId, HomeFeed, Playlist, PlaylistId, RadioSeed, Shelf, ShelfItem,
-    SourceId, Track,
+    CoverKey, Genre, GenreId, HomeFeed, Playlist, PlaylistId, PlaylistRemoval, RadioSeed, Shelf,
+    ShelfItem, SourceId, Track, TrackId,
 };
 use crate::spotify::{album_from_message, artist_from_message, image_cdn, track_from_message};
 
@@ -31,10 +32,18 @@ const MADE_FOR_YOU: &str = "0JQ5DAt0tbjZptfcdMSKl3";
 const ITEMS_PER_SHELF: usize = 10;
 const RADIO_TRACKS: usize = 50;
 const PLAYLIST_PREFIX: &str = "spotify:playlist:";
+const TRACK_PREFIX: &str = "spotify:track:";
+const PLAYLIST_WRITE_BATCH: usize = 100;
 const BATCH: usize = 500;
 const BROWSE_CARD_FIELDS: [AttributeKind; 3] = [
     AttributeKind::Name,
     AttributeKind::OwnerUsername,
+    AttributeKind::PictureSizes,
+];
+const PLAYLIST_DETAIL_FIELDS: [AttributeKind; 4] = [
+    AttributeKind::Name,
+    AttributeKind::OwnerUsername,
+    AttributeKind::Capabilities,
     AttributeKind::PictureSizes,
 ];
 
@@ -171,6 +180,8 @@ pub async fn playlists(session: &ApiSession, source: &SourceId) -> Result<Vec<Pl
         items: &[AttributeKind::Uri],
         referenced: &[
             AttributeKind::Name,
+            AttributeKind::OwnerUsername,
+            AttributeKind::Capabilities,
             AttributeKind::PictureSizes,
             AttributeKind::ApproximateLength,
         ],
@@ -179,13 +190,16 @@ pub async fn playlists(session: &ApiSession, source: &SourceId) -> Result<Vec<Pl
     let mut playlists = Vec::new();
     let mut seen = HashSet::new();
     let mut revision = None;
+    let username = session.username();
     loop {
         let (page, version) = session.get_list(&query, projection).await
             .context("cannot read the Spotify playlist library")?;
         ensure!(revision.get_or_insert(version.clone()) == &version,
             "Spotify playlists changed while loading. Reopen Playlists to refresh.");
         let count = page.items.len() as i32;
-        playlists.extend(library_cards(source, page).filter(|card| seen.insert(card.id.clone())));
+        playlists.extend(
+            library_cards(source, username, page).filter(|card| seen.insert(card.id.clone())),
+        );
         if count < PAGE {
             return Ok(playlists);
         }
@@ -193,12 +207,16 @@ pub async fn playlists(session: &ApiSession, source: &SourceId) -> Result<Vec<Pl
     }
 }
 
-fn library_cards(source: &SourceId, mut page: ListEntity) -> impl Iterator<Item = Playlist> {
+fn library_cards<'a>(
+    source: &'a SourceId,
+    username: &'a str,
+    mut page: ListEntity,
+) -> impl Iterator<Item = Playlist> + 'a {
     page.items.into_iter().filter_map(move |item| {
         let uri = item.attributes?.uri;
         let id = uri.strip_prefix(PLAYLIST_PREFIX)?;
         let attrs = page.meta_items.remove(&uri)?.attributes?;
-        playlist_card(source, id, attrs)
+        playlist_card(source, id, attrs, Some(username))
     })
 }
 
@@ -209,7 +227,7 @@ pub async fn playlist(
     id: &str,
 ) -> Result<(Playlist, Vec<Track>)> {
     let projection = ListProjection {
-        list: &BROWSE_CARD_FIELDS,
+        list: &PLAYLIST_DETAIL_FIELDS,
         items: &[AttributeKind::Uri],
         referenced: &[],
     };
@@ -220,14 +238,28 @@ pub async fn playlist(
         .context("cannot read the Spotify playlist")?;
     let card = entity
         .attributes
-        .and_then(|attributes| playlist_card(source, id, attributes));
-    let uris: Vec<String> = entity
-        .items
-        .into_iter()
-        .filter_map(|item| item.attributes.map(|a| a.uri))
-        .filter(|uri| uri.starts_with("spotify:track:"))
-        .collect();
-    let tracks = ordered_tracks(session, source, &uris).await?;
+        .and_then(|attributes| playlist_card(source, id, attributes, Some(session.username())));
+    let mut uris = Vec::new();
+    let mut raw_indices = Vec::new();
+    for (raw_ix, item) in entity.items.into_iter().enumerate() {
+        if let Some(uri) = item.attributes.map(|a| a.uri)
+            && uri.starts_with(TRACK_PREFIX)
+        {
+            uris.push(uri);
+            raw_indices.push(raw_ix);
+        }
+    }
+    let mut tracks = ordered_tracks(session, source, &uris).await?;
+    let mut by_uri: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
+    for (uri, raw_ix) in uris.iter().zip(raw_indices) {
+        by_uri.entry(uri.as_str()).or_default().push_back(raw_ix);
+    }
+    for track in &mut tracks {
+        let uri = format!("{TRACK_PREFIX}{}", track.id.id);
+        if let Some(raw_ix) = by_uri.get_mut(uri.as_str()).and_then(|q| q.pop_front()) {
+            track.playlist_entry = Some(raw_ix.to_string());
+        }
+    }
     let mut card = card.unwrap_or_else(|| Playlist {
         id: PlaylistId::new(source.clone(), id),
         name: "Playlist".into(),
@@ -236,6 +268,229 @@ pub async fn playlist(
     card.song_count = tracks.len() as u32;
     card.duration = tracks.iter().map(|t| t.duration).sum();
     Ok((card, tracks))
+}
+
+/// Creates a new Spotify playlist, appends `songs`, and links it into the user's rootlist.
+pub async fn create_playlist(
+    session: &ApiSession,
+    source: &SourceId,
+    name: &str,
+    songs: &[TrackId],
+) -> Result<PlaylistId> {
+    let name = name.trim();
+    ensure!(!name.is_empty(), "Playlist name cannot be empty");
+    ensure!(
+        songs.iter().all(|s| s.source() == source),
+        "All tracks must belong to this Spotify account"
+    );
+    let mut ops = vec![playlist_v2::rename(name)];
+    for chunk in songs.chunks(PLAYLIST_WRITE_BATCH) {
+        ops.push(playlist_v2::append(
+            chunk.iter().map(|s| format!("{TRACK_PREFIX}{}", s.id)),
+        ));
+    }
+    let reply = session
+        .create_playlist(&playlist_v2::changes(None, ops), "")
+        .await
+        .context("cannot create the Spotify playlist")?;
+    let id = reply
+        .uri
+        .strip_prefix(PLAYLIST_PREFIX)
+        .unwrap_or(reply.uri.as_str())
+        .to_owned();
+    let root_op = playlist_v2::append([reply.uri.as_str()]);
+    session
+        .edit_rootlist(&playlist_v2::changes(None, [root_op]), "")
+        .await
+        .context("created the Spotify playlist but could not add it to your library")?;
+    Ok(PlaylistId::new(source.clone(), id))
+}
+
+/// Renames a Spotify playlist and/or appends tracks to it.
+pub async fn update_playlist(
+    session: &ApiSession,
+    source: &SourceId,
+    id: &PlaylistId,
+    name: Option<&str>,
+    add: &[TrackId],
+) -> Result<()> {
+    ensure!(id.source() == source, "Playlist belongs to another source");
+    ensure!(
+        add.iter().all(|s| s.source() == source),
+        "All tracks must belong to this Spotify account"
+    );
+    let mut ops = Vec::new();
+    if let Some(name) = name {
+        let trimmed = name.trim();
+        ensure!(!trimmed.is_empty(), "Playlist name cannot be empty");
+        ops.push(playlist_v2::rename(trimmed));
+    }
+    for chunk in add.chunks(PLAYLIST_WRITE_BATCH) {
+        ops.push(playlist_v2::append(
+            chunk.iter().map(|s| format!("{TRACK_PREFIX}{}", s.id)),
+        ));
+    }
+    if ops.is_empty() {
+        return Ok(());
+    }
+    session
+        .edit_playlist(&id.id, &playlist_v2::changes(None, ops), "")
+        .await
+        .context("cannot update the Spotify playlist")
+}
+
+/// Removes one pinned track occurrence from a Spotify playlist.
+pub async fn remove_playlist_entry(
+    session: &ApiSession,
+    source: &SourceId,
+    id: &PlaylistId,
+    row: &PlaylistRemoval,
+) -> Result<()> {
+    ensure!(id.source() == source, "Playlist belongs to another source");
+    let projection = ListProjection {
+        list: &PLAYLIST_DETAIL_FIELDS,
+        items: &[AttributeKind::Uri],
+        referenced: &[],
+    };
+    let (entity, revision) = session
+        .get_list(&ListQuery::playlist(&id.id, None), projection)
+        .await
+        .context("cannot read the Spotify playlist before removing a track")?;
+    let editable = entity
+        .attributes
+        .as_ref()
+        .is_some_and(|a| is_editable(a, Some(session.username())));
+    ensure!(editable, "This Spotify playlist is not editable");
+    let raw_items: Vec<(usize, String)> = entity
+        .items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(ix, item)| {
+            let uri = item.attributes?.uri;
+            uri.starts_with(TRACK_PREFIX).then_some((ix, uri))
+        })
+        .collect();
+    let current_ids: Vec<&str> = raw_items
+        .iter()
+        .filter_map(|(_, uri)| uri.strip_prefix(TRACK_PREFIX))
+        .collect();
+    let expected_ids: Vec<&str> = row.tracks.iter().map(|t| t.as_str()).collect();
+    ensure!(
+        current_ids == expected_ids,
+        "Playlist changed. Reopen it before removing a track."
+    );
+    let target = row.tracks.get(row.index).context("missing playlist row")?;
+    let expected_uri = format!("{TRACK_PREFIX}{}", target.id);
+    let raw_ix = row
+        .entry
+        .as_deref()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&ix| raw_items.iter().any(|(r, u)| *r == ix && *u == expected_uri))
+        .or_else(|| raw_items.get(row.index).map(|(r, _)| *r))
+        .context("Playlist entry no longer matches. Reopen the playlist.")?;
+    let op = playlist_v2::remove(&expected_uri, raw_ix as i32);
+    session
+        .edit_playlist(&id.id, &playlist_v2::changes(Some(&revision), [op]), "")
+        .await
+        .context("cannot remove the track from the Spotify playlist")
+}
+
+/// Reorders one track within a Spotify playlist.
+pub async fn reorder_playlist(
+    session: &ApiSession,
+    source: &SourceId,
+    id: &PlaylistId,
+    from: usize,
+    to: usize,
+) -> Result<()> {
+    ensure!(id.source() == source, "Playlist belongs to another source");
+    if from == to {
+        return Ok(());
+    }
+    let projection = ListProjection {
+        list: &PLAYLIST_DETAIL_FIELDS,
+        items: &[AttributeKind::Uri],
+        referenced: &[],
+    };
+    let (entity, revision) = session
+        .get_list(&ListQuery::playlist(&id.id, None), projection)
+        .await
+        .context("cannot read the Spotify playlist before reordering")?;
+    let editable = entity
+        .attributes
+        .as_ref()
+        .is_some_and(|a| is_editable(a, Some(session.username())));
+    ensure!(editable, "This Spotify playlist is not editable");
+    let raw_indices: Vec<usize> = entity
+        .items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(ix, item)| {
+            let uri = item.attributes?.uri;
+            uri.starts_with(TRACK_PREFIX).then_some(ix)
+        })
+        .collect();
+    ensure!(
+        from < raw_indices.len() && to < raw_indices.len(),
+        "Playlist reorder index out of bounds"
+    );
+    let raw_from = raw_indices[from];
+    let raw_to = raw_indices[to];
+    let before = if raw_to > raw_from { raw_to + 1 } else { raw_to };
+    let op = playlist_v2::move_one(raw_from as i32, before as i32);
+    session
+        .edit_playlist(&id.id, &playlist_v2::changes(Some(&revision), [op]), "")
+        .await
+        .context("cannot reorder the Spotify playlist")
+}
+
+/// Removes a playlist from the signed-in user's Spotify library (rootlist).
+pub async fn delete_playlist(
+    session: &ApiSession,
+    source: &SourceId,
+    id: &PlaylistId,
+) -> Result<()> {
+    ensure!(id.source() == source, "Playlist belongs to another source");
+    const PAGE: i32 = 100;
+    let target_uri = format!("{PLAYLIST_PREFIX}{}", id.id);
+    let mut query = ListQuery {
+        uri: format!("spotify:user:{}:rootlist", session.username()),
+        page: Some(PAGE),
+        offset: 0,
+    };
+    let projection = ListProjection {
+        items: &[AttributeKind::Uri],
+        ..Default::default()
+    };
+    let mut revision = None;
+    let mut found_index = None;
+    loop {
+        let (page, version) = session
+            .get_list(&query, projection)
+            .await
+            .context("cannot read the Spotify playlist library")?;
+        ensure!(
+            revision.get_or_insert(version.clone()) == &version,
+            "Spotify playlists changed while deleting. Try again."
+        );
+        let count = page.items.len() as i32;
+        for (i, item) in page.items.into_iter().enumerate() {
+            if item.attributes.is_some_and(|a| a.uri == target_uri) {
+                found_index = Some(query.offset + i as i32);
+                break;
+            }
+        }
+        if found_index.is_some() || count < PAGE {
+            break;
+        }
+        query.offset += count;
+    }
+    let index = found_index.context("Spotify playlist not found in your library")?;
+    let op = playlist_v2::remove(&target_uri, index);
+    session
+        .edit_rootlist(&playlist_v2::changes(revision.as_ref(), [op]), "")
+        .await
+        .context("cannot remove the Spotify playlist from your library")
 }
 
 /// A Spotify station started from `seed`, in Spotify's order. Spotify answers a station whole,
@@ -435,7 +690,7 @@ async fn browse_sections(
                 .into_iter()
                 .filter_map(|(uri, meta)| {
                     let id = uri.strip_prefix(PLAYLIST_PREFIX)?.to_owned();
-                    let card = playlist_card(source, &id, meta.attributes?)?;
+                    let card = playlist_card(source, &id, meta.attributes?, None)?;
                     // Incomplete cards are fetched separately.
                     card.cover.is_some().then_some((uri, card))
                 })
@@ -523,7 +778,7 @@ async fn cards(
     for (uri, attributes) in lists {
         if let Some(card) = uri
             .strip_prefix(PLAYLIST_PREFIX)
-            .and_then(|id| playlist_card(source, id, attributes))
+            .and_then(|id| playlist_card(source, id, attributes, None))
         {
             cards.insert(uri, ShelfItem::Playlist(card));
         }
@@ -560,11 +815,27 @@ async fn ordered_tracks(session: &ApiSession, source: &SourceId, uris: &[String]
     Ok(crate::spotify::ordered_track_rows(uris, &messages, source))
 }
 
+fn is_editable(attributes: &Attributes, username: Option<&str>) -> bool {
+    attributes
+        .capabilities
+        .as_ref()
+        .and_then(|caps| caps.can_edit_items)
+        .unwrap_or_else(|| {
+            username.is_some_and(|u| !attributes.owner_username.is_empty() && attributes.owner_username == u)
+        })
+}
+
 /// A projected playlist as a card.
-fn playlist_card(source: &SourceId, id: &str, attributes: Attributes) -> Option<Playlist> {
+fn playlist_card(
+    source: &SourceId,
+    id: &str,
+    attributes: Attributes,
+    username: Option<&str>,
+) -> Option<Playlist> {
     if attributes.name.is_empty() {
         return None;
     }
+    let editable = is_editable(&attributes, username);
     let cover = attributes
         .picture_sizes
         .as_ref()
@@ -592,6 +863,7 @@ fn playlist_card(source: &SourceId, id: &str, attributes: Attributes) -> Option<
         name: attributes.name,
         song_count: attributes.approximate_length.unwrap_or_default().max(0) as u32,
         cover: cover.map(|url| CoverKey::new(source.clone(), url)),
+        editable,
         ..Playlist::default()
     })
 }
@@ -642,12 +914,35 @@ mod tests {
                 }),
             });
         }
-        let cards: Vec<_> = library_cards(&source, page).collect();
+        let cards: Vec<_> = library_cards(&source, "omar", page).collect();
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].id, PlaylistId::new(source.clone(), "b"));
-        assert_eq!(cards[1].id, PlaylistId::new(source, "a"));
+        assert_eq!(cards[1].id, PlaylistId::new(source.clone(), "a"));
         assert_eq!(cards[1].song_count, 23);
         assert!(!cards[0].editable);
+
+        let owned = Attributes {
+            name: "Owned".into(),
+            owner_username: "omar".into(),
+            ..Default::default()
+        };
+        assert!(playlist_card(&source, "o", owned, Some("omar")).unwrap().editable);
+
+        let collab = Attributes {
+            name: "Collab".into(),
+            owner_username: "friend".into(),
+            capabilities: Some(playlist_v2::Capabilities { can_edit_items: Some(true) }),
+            ..Default::default()
+        };
+        assert!(playlist_card(&source, "c", collab, Some("omar")).unwrap().editable);
+
+        let readonly = Attributes {
+            name: "ReadOnly".into(),
+            owner_username: "omar".into(),
+            capabilities: Some(playlist_v2::Capabilities { can_edit_items: Some(false) }),
+            ..Default::default()
+        };
+        assert!(!playlist_card(&source, "r", readonly, Some("omar")).unwrap().editable);
     }
 
     #[test]

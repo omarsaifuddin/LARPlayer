@@ -286,6 +286,9 @@ impl Sources {
                 if let Some(provider) = self.providers.get(id) { provider.before_removal(); }
                 crate::local::forget(&source.id);
             }
+            if source.kind == SourceKind::YouTube {
+                crate::youtube::forget(&source.id);
+            }
             source.forget_secret().ok();
         }
         let mut updated = self.config.clone();

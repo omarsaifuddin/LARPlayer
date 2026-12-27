@@ -217,7 +217,7 @@ fragment float4 backdrop_fragment(BackdropOut in [[stage_in]], texture2d<float> 
 const SLOTS: usize = 4;
 /// Most floats the sparkles can take: at most twice the particle count, six vertices and
 /// five floats each.
-const SPARKLE_FLOATS: usize = 130 * 2 * 6 * 5;
+const SPARKLE_FLOATS: usize = 350 * 2 * 6 * 5;
 /// The GPU mesh is drawn as indexed triangles over `xrb::GRID_SIDE` squared points.
 const INDEX_COUNT: usize = (crate::xrb::GRID_SIDE - 1) * (crate::xrb::GRID_SIDE - 1) * 6;
 

@@ -226,7 +226,7 @@ pub(super) fn tip(
 
 /// One of the main view's icons. Aero's bubbles go over it as they do over the heart: their
 /// film only, unbent.
-fn icon(nav: Nav, theme: Theme, side: f32) -> impl IntoElement {
+pub(super) fn icon(nav: Nav, theme: Theme, side: f32) -> impl IntoElement {
     div()
         .relative()
         .flex_none()
@@ -271,9 +271,10 @@ impl Main {
         }
     }
 
-    fn unpin(&mut self, id: &PlaylistId, cx: &mut Context<Self>) {
+    pub(super) fn unpin(&mut self, id: &PlaylistId, cx: &mut Context<Self>) {
         self.settings.playlist_pins.retain(|pin| !pin.matches(id));
         self.save_settings(cx);
+        cx.notify();
     }
 
     pub(super) fn pin_button(&self, playlist: &Playlist, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -293,7 +294,7 @@ impl Main {
             .cursor_pointer()
             .hover(|s| s.text_color(self.accent))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if pinned {
+                if this.settings.playlist_pins.iter().any(|p| p.matches(&id)) {
                     this.unpin(&id, cx);
                 } else {
                     this.settings.playlist_pins.push(config::PlaylistPin {
@@ -302,6 +303,7 @@ impl Main {
                         name: name.clone(),
                     });
                     this.save_settings(cx);
+                    cx.notify();
                 }
             }))
     }
@@ -314,7 +316,11 @@ impl Main {
             .playlist_pins
             .iter()
             .enumerate()
-            .filter(|(_, p)| Some(&p.source) == self.sources.active_id())
+            .filter(|(_, p)| {
+                Some(&p.source) == self.sources.active_id()
+                    || (p.source.as_str() == crate::buckets::BUCKET_SOURCE_ID
+                        && self.buckets.get(&p.id).is_some())
+            })
         {
             if rows.is_empty() {
                 rows.push(
@@ -340,12 +346,12 @@ impl Main {
             }
             let id = PlaylistId::new(pin.source.clone(), pin.id.clone());
             let remove = id.clone();
-            let initials = pin
+            let glyph = pin
                 .name
-                .split_whitespace()
-                .filter_map(|w| w.chars().next())
-                .take(2)
-                .collect::<String>();
+                .chars()
+                .find(|c| !c.is_whitespace())
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "P".into());
             rows.push(
                 div()
                     .id(("pinned-playlist", ix))
@@ -357,22 +363,24 @@ impl Main {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(glass_hover()))
-                    .when(rail, |d| d.justify_center())
-                    .when(!rail, |d| d.px_2())
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .rounded_md()
-                            .bg(glass())
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .child(initials),
-                    )
+                    .when(rail, |d| {
+                        d.justify_center().child(
+                            div()
+                                .size(px(24.))
+                                .rounded_md()
+                                .bg(glass())
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .child(glyph),
+                        )
+                    })
                     .when(!rail, |d| {
-                        d.child(div().text_sm().truncate().child(pin.name.clone()))
+                        d.px_2()
+                            .child(icon(Nav::Playlists, self.settings.theme, 18.))
+                            .child(div().text_sm().truncate().child(pin.name.clone()))
                     })
                     .tooltip(tip(format!("{} · Right-click to unpin", pin.name)))
                     .on_mouse_down(
@@ -416,18 +424,32 @@ impl Main {
             return;
         };
         let mut playlist = playlist.clone();
-        playlist.editable = false;
+        let is_bucket = crate::buckets::is_bucket(&playlist.id);
         let tracks = tracks.to_vec();
-        if !self.use_source(playlist.id.source(), cx) {
+        if !is_bucket && !self.use_source(playlist.id.source(), cx) {
             return;
         }
+        let index = self.queue.origin_index();
         self.select(View::Playlists, cx);
-        if let Some(index) = self.queue.origin_index() {
+        if is_bucket {
+            self.album_page = true;
+            self.delete_armed = None;
+            if let Some(bucket) = self.buckets.get(playlist.id.as_str()).cloned() {
+                let (live_playlist, live_tracks) = bucket.resolve_entries();
+                self.detail = Detail::playlist(live_playlist, live_tracks);
+            } else {
+                playlist.editable = false;
+                self.detail = Detail::playlist(playlist, tracks);
+            }
+        } else {
+            playlist.editable = false;
+            self.album_page = true;
+            self.delete_armed = None;
+            self.detail = Detail::playlist(playlist, tracks);
+        }
+        if let Some(index) = index {
             self.track_scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
         }
-        self.album_page = true;
-        self.delete_armed = None;
-        self.detail = Detail::playlist(playlist, tracks);
         cx.notify();
     }
 
@@ -505,7 +527,11 @@ impl Main {
             .queue
             .origin()
             .map(|(p, _)| p)
-            .filter(|p| self.sources.provider(p.id.source()).is_some());
+            .filter(|p| {
+                self.sources.provider(p.id.source()).is_some()
+                    || (crate::buckets::is_bucket(&p.id)
+                        && self.buckets.get(p.id.as_str()).is_some())
+            });
         let nav = div()
             .id("sidebar-pages")
             .flex_1()

@@ -4,6 +4,7 @@
 
 mod config;
 mod audio_tap;
+mod buckets;
 mod discord;
 mod input;
 mod aero;

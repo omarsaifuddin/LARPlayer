@@ -287,6 +287,13 @@ fn glass_over_covers(
         if touched.is_empty() {
             continue;
         }
+        // Drawn controls only receive soap film, never refracted LiquidGlass.
+        if !touched.iter().any(|c| !c.drawn) {
+            near.push(*b);
+            behind.push(Vec::new());
+            covers_touched.push(touched);
+            continue;
+        }
         let mut layers = wall_layers(wall, wall_fade, f32::from(bounds.size.width));
         layers.push(aero::GlassSource {
             image: smoke_pixel(),
@@ -331,7 +338,6 @@ struct AeroParts {
     failed: Rc<std::cell::Cell<bool>>,
     aero: Rc<std::cell::RefCell<aero::Shown>>,
     bubbles: Rc<std::cell::RefCell<Vec<aero::Bubble>>>,
-    lenses: Rc<std::cell::RefCell<Vec<Option<aero::Lens>>>>,
     cover_lenses: Rc<std::cell::RefCell<Vec<Option<aero::Lens>>>>,
     liquid: Liquid,
 }
@@ -459,12 +465,7 @@ impl AeroParts {
             return layers.present_soap(&wall, &under, fade.is_some(), &bubbles, &clips, scale, MAIN_SMOKE);
         }
         layers.clear_soap();
-        let lenses = drawn(&self.lenses.borrow());
-        for (i, b) in bubbles.iter().enumerate() {
-            under.extend(lenses.get(i).and_then(|l| glass(l, None)));
-            under.push(film(b, 1., None));
-        }
-        layers.present_under([0., 0., 0., 1.], &under, scale)?;
+        layers.present_glass_under(&wall, fade.as_ref(), &bubbles, scale)?;
         if !over {
             layers.drop_over();
             return Ok(());
@@ -472,9 +473,18 @@ impl AeroParts {
         // Over the covers each bubble touches, inside each, its glass and film; then every
         // bubble's film over the settings pane.
         let bounds = Bounds::new(point(px(0.), px(0.)), viewport);
-        let (near, cover_lenses, touched) = match self.liquid.borrow_mut().as_mut() {
-            Some(Ok(g)) => glass_over_covers(g, &bubbles, &wall, &fade, bounds, scale),
-            _ => Default::default(),
+        let has_covers = COVERS.with_borrow(|c| !c.is_empty());
+        let (near, cover_lenses, touched) = if has_covers {
+            let mut liquid = self.liquid.borrow_mut();
+            let renderer = liquid.get_or_insert_with(|| {
+                crate::liquid_glass::Glass::new().map_err(|e| format!("{e:#}"))
+            });
+            match renderer {
+                Ok(g) => glass_over_covers(g, &bubbles, &wall, &fade, bounds, scale),
+                Err(_) => Default::default(),
+            }
+        } else {
+            Default::default()
         };
         let clip = |b| Some(clip(b));
         let mut over = Vec::new();
@@ -1065,8 +1075,10 @@ struct Naming {
 }
 
 enum NamingFor {
-    /// A new playlist, holding these songs.
-    New(Vec<TrackId>),
+    /// A new native playlist, holding these songs.
+    New(Vec<Track>),
+    /// A new multi-source bucket playlist, holding these songs.
+    NewBucket(Vec<Track>),
     Rename(Playlist),
 }
 
@@ -1712,12 +1724,22 @@ struct Main {
     on_source_button: bool,
     login: Option<Login>,
     /// The add-to-playlist menu: the songs it adds, and where it opened.
-    playlist_menu: Option<(Vec<TrackId>, gpui::Point<Pixels>)>,
+    playlist_menu: Option<(Vec<Track>, gpui::Point<Pixels>)>,
     /// The source's playlists, for that menu.
     playlists: Vec<Playlist>,
     playlist_menu_seq: u64,
     playlist_notice: Option<SharedString>,
     playlist_busy: bool,
+    /// Multi-source bucket playlists stored locally.
+    buckets: crate::buckets::BucketsStore,
+    /// Federated search inside an open bucket playlist.
+    bucket_search: Entity<TextInput>,
+    bucket_search_results: Vec<(Track, bool)>,
+    bucket_search_seq: u64,
+    bucket_searching: bool,
+    bucket_search_yt_videos: bool,
+    /// YouTube Music video hits returned alongside songs in `View::Search`.
+    search_videos: Vec<Track>,
     /// Naming a playlist, new or renamed.
     naming: Option<Naming>,
     /// When Delete was first pressed on the open playlist: a second press soon after
@@ -1930,6 +1952,13 @@ impl Main {
             }
         })
         .detach();
+        let bucket_search = cx.new(|cx| TextInput::new("Search enabled sources to add…", false, cx));
+        cx.subscribe(&bucket_search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Submit) {
+                this.run_bucket_search(cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             #[cfg(any(target_os = "macos", windows))]
             media,
@@ -1948,6 +1977,13 @@ impl Main {
             playlist_menu_seq: 0,
             playlist_notice: None,
             playlist_busy: false,
+            buckets: crate::buckets::BucketsStore::load(),
+            bucket_search,
+            bucket_search_results: Vec::new(),
+            bucket_search_seq: 0,
+            bucket_searching: false,
+            bucket_search_yt_videos: false,
+            search_videos: Vec::new(),
             naming: None,
             delete_armed: None,
             welcome: false,
@@ -3126,7 +3162,16 @@ impl Main {
                 )
             }
             View::Playlists => {
-                self.load_list(title, |c| Ok((List::Playlists(c.playlists()?), None)), cx)
+                let buckets = self.buckets.playlists();
+                self.load_list(
+                    title,
+                    move |c| {
+                        let mut all = buckets;
+                        all.extend(c.playlists()?);
+                        Ok((List::Playlists(all), None))
+                    },
+                    cx,
+                )
             }
             View::Artists => self.load_list(title, |c| Ok((List::Artists(c.artists()?), None)), cx),
             View::Genres => self.load_list(title, |c| Ok((List::Genres(c.genres()?), None)), cx),
@@ -3436,6 +3481,47 @@ impl Main {
     }
 
     fn open_playlist(&mut self, id: PlaylistId, cx: &mut Context<Self>) {
+        self.bucket_search_results.clear();
+        self.bucket_searching = false;
+        if crate::buckets::is_bucket(&id) {
+            self.remember_results();
+            self.track_scroll = gpui::UniformListScrollHandle::new();
+            let Some(bucket) = self.buckets.get(id.as_str()).cloned() else {
+                self.status = "Bucket playlist not found".into();
+                cx.notify();
+                return;
+            };
+            self.detail_seq += 1;
+            self.opening = None;
+            if bucket.feeds.is_empty() {
+                let (playlist, songs) = bucket.resolve_entries();
+                self.status = SharedString::default();
+                self.detail = Detail::playlist(playlist, songs);
+                cx.notify();
+                return;
+            }
+            let sources = self.sources.clone();
+            let seq = self.detail_seq;
+            self.detail = Detail::Empty;
+            self.status = "Loading bucket…".into();
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let (playlist, songs) = cx
+                    .background_spawn(async move { bucket.resolve(&sources) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if seq != this.detail_seq {
+                        return;
+                    }
+                    this.status = SharedString::default();
+                    this.detail = Detail::playlist(playlist, songs);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         if !self.use_source(id.source(), cx) {
             return;
         }
@@ -3494,37 +3580,269 @@ impl Main {
         self.delete_armed = None;
     }
 
-    /// Opens the add-to-playlist menu at `at` for `songs`, fetching the playlists afresh.
+    /// Opens the add-to-playlist menu at `at` for `songs`, showing buckets immediately and
+    /// fetching native playlists when all songs belong to one writable source.
     fn open_playlist_menu(
         &mut self,
-        songs: Vec<TrackId>,
+        songs: Vec<Track>,
         at: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         self.clear_playlist_actions();
-        let Some(provider) = self.sources.active() else { return };
-        if songs.is_empty() || songs.iter().any(|s| s.source() != provider.id()) {
+        if songs.is_empty() {
             return;
         }
-        let source = provider.id().clone();
         let seq = self.playlist_menu_seq;
+        let single_source = songs
+            .first()
+            .map(|s| s.id.source().clone())
+            .filter(|src| songs.iter().all(|s| s.id.source() == src));
+        let provider = single_source
+            .as_ref()
+            .and_then(|src| self.sources.provider(src))
+            .filter(|p| p.can_add_to_playlists());
         self.playlist_menu = Some((songs, at));
-        self.playlist_notice = Some("Loading playlists...".into());
+        let Some(provider) = provider else {
+            cx.notify();
+            return;
+        };
+        let source = provider.id().clone();
+        self.playlist_notice = Some("Loading playlists…".into());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move { provider.playlists() })
                 .await;
             this.update(cx, |this, cx| {
-                if seq != this.playlist_menu_seq || this.playlist_menu.is_none()
-                    || this.sources.active_id() != Some(&source) { return; }
+                if seq != this.playlist_menu_seq || this.playlist_menu.is_none() {
+                    return;
+                }
                 match found {
                     Ok(found) => {
-                        this.playlists = found.into_iter().filter(|p| p.id.source() == &source && p.editable).collect();
-                        this.playlist_notice = this.playlists.is_empty().then(|| "No editable playlists".into());
+                        this.playlists = found
+                            .into_iter()
+                            .filter(|p| p.id.source() == &source && p.editable)
+                            .collect();
+                        this.playlist_notice = this
+                            .playlists
+                            .is_empty()
+                            .then(|| "No editable playlists".into());
                     }
-                    Err(e) => this.playlist_notice = Some(format!("Could not load playlists: {e:#}").into()),
+                    Err(e) => {
+                        this.playlist_notice =
+                            Some(format!("Could not load playlists: {e:#}").into())
+                    }
                 }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn refresh_playlists_list(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Playlists {
+            return;
+        }
+        let title = self.list_title.clone();
+        let buckets = self.buckets.playlists();
+        self.load_list(
+            title,
+            move |c| {
+                let mut all = buckets;
+                all.extend(c.playlists()?);
+                Ok((List::Playlists(all), None))
+            },
+            cx,
+        );
+    }
+
+    fn source_badge(&self, source: &SourceId) -> String {
+        self.sources
+            .provider(source)
+            .map(|p| p.kind().name().to_owned())
+            .unwrap_or_else(|| "Offline".to_owned())
+    }
+
+    /// Updates the currently open bucket playlist in place without clearing `self.detail`,
+    /// resetting scroll position, or dropping open search results.
+    fn refresh_open_bucket(&mut self, bucket_id: &str, cx: &mut Context<Self>) {
+        let is_open = matches!(
+            &self.detail,
+            Detail::Playlist(p, _, _) if crate::buckets::is_bucket(&p.id) && p.id.as_str() == bucket_id
+        );
+        if !is_open {
+            cx.notify();
+            return;
+        }
+        let Some(bucket) = self.buckets.get(bucket_id).cloned() else {
+            return;
+        };
+        if bucket.feeds.is_empty() {
+            let (playlist, songs) = bucket.resolve_entries();
+            self.detail = Detail::playlist(playlist, songs);
+            cx.notify();
+            return;
+        }
+        let sources = self.sources.clone();
+        self.detail_seq += 1;
+        let seq = self.detail_seq;
+        cx.spawn(async move |this, cx| {
+            let (playlist, songs) = cx
+                .background_spawn(async move { bucket.resolve(&sources) })
+                .await;
+            this.update(cx, |this, cx| {
+                if seq != this.detail_seq {
+                    return;
+                }
+                this.detail = Detail::playlist(playlist, songs);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add_to_bucket(&mut self, bucket_id: String, songs: Vec<Track>, cx: &mut Context<Self>) {
+        self.playlist_menu = None;
+        let name = self
+            .buckets
+            .get(&bucket_id)
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| "bucket".into());
+        match self.buckets.add_tracks(&bucket_id, &songs).and_then(|n| {
+            self.buckets.save()?;
+            Ok(n)
+        }) {
+            Ok(1) => self.status = format!("Added to {name}").into(),
+            Ok(n) => self.status = format!("Added {n} songs to {name}").into(),
+            Err(e) => {
+                self.status = format!("{e:#}").into();
+                cx.notify();
+                return;
+            }
+        }
+        self.bucket_search_results.clear();
+        self.bucket_searching = false;
+        self.refresh_open_bucket(&bucket_id, cx);
+        self.refresh_playlists_list(cx);
+        cx.notify();
+    }
+
+    fn toggle_bucket_source(&mut self, bucket_id: String, source: SourceId, cx: &mut Context<Self>) {
+        let all_ids: Vec<SourceId> = self.sources.list().into_iter().map(|i| i.id).collect();
+        if let Err(e) = self
+            .buckets
+            .toggle_source(&bucket_id, source, &all_ids)
+            .and_then(|()| self.buckets.save())
+        {
+            self.status = format!("{e:#}").into();
+            cx.notify();
+            return;
+        }
+        if !self.bucket_search.read(cx).text().trim().is_empty() {
+            self.run_bucket_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn cycle_bucket_mix(&mut self, bucket_id: String, cx: &mut Context<Self>) {
+        match self.buckets.cycle_mix(&bucket_id).and_then(|mode| {
+            self.buckets.save()?;
+            Ok(mode)
+        }) {
+            Ok(mode) => {
+                self.status = format!("Bucket mix: {}", mode.label()).into();
+                self.refresh_open_bucket(&bucket_id, cx);
+            }
+            Err(e) => {
+                self.status = format!("{e:#}").into();
+                cx.notify();
+            }
+        }
+    }
+
+    fn run_bucket_search(&mut self, cx: &mut Context<Self>) {
+        let Detail::Playlist(playlist, _, _) = &self.detail else { return };
+        if !crate::buckets::is_bucket(&playlist.id) {
+            return;
+        }
+        let query = self.bucket_search.read(cx).text().trim().to_string();
+        if query.is_empty() {
+            self.bucket_search_results.clear();
+            self.bucket_searching = false;
+            cx.notify();
+            return;
+        }
+        let enabled = self
+            .buckets
+            .get(playlist.id.as_str())
+            .map(|b| b.sources.clone())
+            .unwrap_or_default();
+        let providers: Vec<Arc<dyn Provider>> = self
+            .sources
+            .list()
+            .into_iter()
+            .filter(|info| enabled.is_empty() || enabled.contains(&info.id))
+            .filter_map(|info| self.sources.provider(&info.id))
+            .collect();
+        if providers.is_empty() {
+            self.status = "No enabled sources to search".into();
+            cx.notify();
+            return;
+        }
+        self.bucket_search_seq += 1;
+        let seq = self.bucket_search_seq;
+        let include_yt_videos = self.bucket_search_yt_videos;
+        self.bucket_searching = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_spawn(async move {
+                    let handles: Vec<_> = providers
+                        .into_iter()
+                        .map(|provider| {
+                            let q = query.clone();
+                            std::thread::spawn(move || {
+                                let is_yt = provider.kind() == crate::provider::SourceKind::YouTube;
+                                provider
+                                    .search(&q)
+                                    .map(|r| {
+                                        let mut items: Vec<(Track, bool)> = Vec::new();
+                                        if is_yt && include_yt_videos {
+                                            items.extend(
+                                                r.tracks.into_iter().take(6).map(|t| (t, false)),
+                                            );
+                                            items.extend(
+                                                r.videos.into_iter().take(6).map(|v| (v, true)),
+                                            );
+                                        } else {
+                                            items.extend(
+                                                r.tracks.into_iter().take(8).map(|t| (t, false)),
+                                            );
+                                        }
+                                        items
+                                    })
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .collect();
+                    let mut merged = Vec::new();
+                    for handle in handles {
+                        if let Ok(tracks) = handle.join() {
+                            merged.extend(tracks);
+                        }
+                    }
+                    merged
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if seq != this.bucket_search_seq {
+                    return;
+                }
+                this.bucket_searching = false;
+                this.bucket_search_results = results;
                 cx.notify();
             })
             .ok();
@@ -3565,12 +3883,7 @@ impl Main {
                             this.open_playlist(id, cx);
                         }
                         if this.view == View::Playlists {
-                            let title = this.list_title.clone();
-                            this.load_list(
-                                title,
-                                |c| Ok((List::Playlists(c.playlists()?), None)),
-                                cx,
-                            );
+                            this.refresh_playlists_list(cx);
                         }
                     }
                     Err(e) => this.status = format!("{e:#}").into(),
@@ -3602,6 +3915,21 @@ impl Main {
         if !playlist.editable { return; }
         let id = playlist.id.clone();
         let Some(row) = crate::provider::PlaylistRemoval::new(&id, tracks, ix) else { return };
+        if crate::buckets::is_bucket(&id) {
+            if let Err(e) = self
+                .buckets
+                .remove_entry(id.as_str(), row.entry.as_deref(), row.index)
+                .and_then(|()| self.buckets.save())
+            {
+                self.status = format!("{e:#}").into();
+                cx.notify();
+                return;
+            }
+            self.status = "Removed from bucket".into();
+            self.refresh_open_bucket(id.as_str(), cx);
+            self.refresh_playlists_list(cx);
+            return;
+        }
         self.change_playlists(
             id.source().clone(),
             move |c| c.remove_playlist_entry(&id, &row),
@@ -3625,7 +3953,24 @@ impl Main {
         }
         self.delete_armed = None;
         let (id, name) = (playlist.id.clone(), playlist.name.clone());
+        if crate::buckets::is_bucket(&id) {
+            if let Err(e) = self.buckets.delete(id.as_str()).and_then(|_| self.buckets.save()) {
+                self.status = format!("{e:#}").into();
+                cx.notify();
+                return;
+            }
+            self.unpin(&id, cx);
+            self.queue.clear_origin(&id);
+            self.detail = Detail::Empty;
+            self.album_page = false;
+            self.status = format!("Deleted {name}").into();
+            self.refresh_playlists_list(cx);
+            cx.notify();
+            return;
+        }
         if self.playlist_busy || self.sources.active_id() != Some(id.source()) { return; }
+        self.unpin(&id, cx);
+        self.queue.clear_origin(&id);
         self.detail = Detail::Empty;
         self.album_page = false;
         self.change_playlists(
@@ -3641,7 +3986,7 @@ impl Main {
         self.playlist_menu = None;
         let name = match &purpose {
             NamingFor::Rename(playlist) => playlist.name.clone(),
-            NamingFor::New(_) => String::new(),
+            NamingFor::New(_) | NamingFor::NewBucket(_) => String::new(),
         };
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Playlist name", false, cx);
@@ -3675,25 +4020,72 @@ impl Main {
             NamingFor::New(songs) => {
                 let done = format!("Made {name}");
                 let Some(first) = songs.first() else { return };
-                let source = first.source().clone();
-                if songs.iter().any(|s| s.source() != &source) { return; }
-                self.change_playlists(source, move |c| c.create_playlist(&name, &songs), done, cx);
+                let source = first.id.source().clone();
+                if songs.iter().any(|s| s.id.source() != &source) { return; }
+                let ids: Vec<TrackId> = songs.into_iter().map(|s| s.id).collect();
+                self.change_playlists(source, move |c| c.create_playlist(&name, &ids).map(|_| ()), done, cx);
+            }
+            NamingFor::NewBucket(songs) => {
+                match self.buckets.create(&name, &songs, Vec::new()).map(|b| b.id.clone()).and_then(|id| {
+                    self.buckets.save()?;
+                    Ok(id)
+                }) {
+                    Ok(id) => {
+                        self.status = format!("Made bucket {name}").into();
+                        self.refresh_playlists_list(cx);
+                        if self.view == View::Playlists {
+                            self.open_playlist(crate::buckets::bucket_playlist_id(id), cx);
+                        }
+                    }
+                    Err(e) => self.status = format!("{e:#}").into(),
+                }
             }
             NamingFor::Rename(playlist) => {
-                let done = format!("Renamed to {name}");
-                self.change_playlists(
-                    playlist.id.source().clone(),
-                    move |c| c.update_playlist(&playlist.id, Some(&name), &[]),
-                    done,
-                    cx,
-                );
+                if crate::buckets::is_bucket(&playlist.id) {
+                    match self.buckets.rename(playlist.id.as_str(), &name).and_then(|()| self.buckets.save()) {
+                        Ok(()) => {
+                            if let Some(pin) = self
+                                .settings
+                                .playlist_pins
+                                .iter_mut()
+                                .find(|p| p.matches(&playlist.id))
+                            {
+                                pin.name = name.clone();
+                                self.save_settings(cx);
+                            }
+                            self.queue.rename_origin(&playlist.id, &name);
+                            self.status = format!("Renamed to {name}").into();
+                            self.refresh_open_bucket(playlist.id.as_str(), cx);
+                            self.refresh_playlists_list(cx);
+                        }
+                        Err(e) => self.status = format!("{e:#}").into(),
+                    }
+                } else {
+                    if let Some(pin) = self
+                        .settings
+                        .playlist_pins
+                        .iter_mut()
+                        .find(|p| p.matches(&playlist.id))
+                    {
+                        pin.name = name.clone();
+                        self.save_settings(cx);
+                    }
+                    self.queue.rename_origin(&playlist.id, &name);
+                    let done = format!("Renamed to {name}");
+                    self.change_playlists(
+                        playlist.id.source().clone(),
+                        move |c| c.update_playlist(&playlist.id, Some(&name), &[]),
+                        done,
+                        cx,
+                    );
+                }
             }
         }
         cx.notify();
     }
 
-    /// The add-to-playlist menu: each playlist, then a new one.
-    fn playlist_menu_view(&self, songs: &[TrackId], cx: &mut Context<Self>) -> impl IntoElement {
+    /// The add-to-playlist menu: multi-source buckets, then native editable playlists.
+    fn playlist_menu_view(&self, songs: &[Track], cx: &mut Context<Self>) -> impl IntoElement {
         let row = |id: SharedString| {
             div()
                 .id(id)
@@ -3704,13 +4096,21 @@ impl Main {
                 .truncate()
                 .hover(|s| s.bg(glass_hover()))
         };
-        let new_songs = songs.to_vec();
+        let new_bucket_songs = songs.to_vec();
+        let single_writable = songs
+            .first()
+            .map(|s| s.id.source())
+            .filter(|src| songs.iter().all(|s| s.id.source() == *src))
+            .and_then(|src| self.sources.provider(src))
+            .filter(|p| p.can_add_to_playlists());
+        let native_ids: Vec<TrackId> = songs.iter().map(|s| s.id.clone()).collect();
+        let new_native_songs = songs.to_vec();
         div()
             .id("playlist-menu")
             // Clicks on the menu stop at it, not reaching the song row beneath.
             .occlude()
             .w(px(260.))
-            .max_h(px(360.))
+            .max_h(px(400.))
             .overflow_y_scroll()
             .p_1()
             .rounded_lg()
@@ -3729,40 +4129,69 @@ impl Main {
                     .pb_1()
                     .text_xs()
                     .text_color(dim())
-                    .child("Add to playlist"),
+                    .child("Buckets (multi-source)"),
             )
             .child(
-                row("pl-menu-new".into())
+                row("pl-menu-new-bucket".into())
                     .text_color(self.accent)
-                    .child("New playlist…")
+                    .child("New bucket…")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.start_naming(NamingFor::New(new_songs.clone()), cx)
+                        this.start_naming(NamingFor::NewBucket(new_bucket_songs.clone()), cx)
                     })),
             )
-            .child(div().my_1().h(px(1.)).bg(glass()))
-            .when_some(self.playlist_notice.clone(), |d, notice| d.child(
-                div().px_3().py_1().text_color(dim()).child(notice)
-            ))
-            .children(
-                self.playlists
-                    .iter()
-                    .filter(|p| p.editable)
-                    .enumerate()
-                    .map(|(ix, playlist)| {
-                        let (playlist, songs) = (playlist.clone(), songs.to_vec());
-                        row(SharedString::from(format!("pl-menu-{ix}")))
-                            .child(playlist.name.clone())
+            .children(self.buckets.buckets.iter().enumerate().map(|(ix, bucket)| {
+                let (id, songs) = (bucket.id.clone(), songs.to_vec());
+                row(SharedString::from(format!("pl-menu-bucket-{ix}")))
+                    .child(bucket.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.add_to_bucket(id.clone(), songs.clone(), cx)
+                    }))
+            }))
+            .when_some(single_writable, |d, provider| {
+                let heading = format!("{} playlists", provider.kind().name());
+                d.child(div().my_1().h(px(1.)).bg(glass()))
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_1()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(dim())
+                            .child(heading),
+                    )
+                    .child(
+                        row("pl-menu-new".into())
+                            .text_color(self.accent)
+                            .child("New playlist…")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.add_to_playlist(playlist.clone(), songs.clone(), cx)
-                            }))
-                    }),
-            )
+                                this.start_naming(NamingFor::New(new_native_songs.clone()), cx)
+                            })),
+                    )
+                    .when_some(self.playlist_notice.clone(), |d, notice| {
+                        d.child(div().px_3().py_1().text_xs().text_color(dim()).child(notice))
+                    })
+                    .children(
+                        self.playlists
+                            .iter()
+                            .filter(|p| p.editable)
+                            .enumerate()
+                            .map(|(ix, playlist)| {
+                                let (playlist, ids) = (playlist.clone(), native_ids.clone());
+                                row(SharedString::from(format!("pl-menu-{ix}")))
+                                    .child(playlist.name.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.add_to_playlist(playlist.clone(), ids.clone(), cx)
+                                    }))
+                            }),
+                    )
+            })
     }
 
     /// The naming box over the window.
     fn naming_view(&self, naming: &Naming, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, action) = match naming.purpose {
             NamingFor::New(_) => ("New playlist", "Create"),
+            NamingFor::NewBucket(_) => ("New bucket playlist", "Create"),
             NamingFor::Rename(_) => ("Rename playlist", "Rename"),
         };
         div()
@@ -3843,22 +4272,47 @@ impl Main {
                 this.track_scroll = gpui::UniformListScrollHandle::new();
                 this.detail_seq += 1;
                 this.detail = Detail::Empty;
+                this.search_videos.clear();
                 this.settings_pane = None;
                 this.editor = None;
                 this.back = None;
                 this.album_page = false;
+                let Some(provider) = this.sources.active() else {
+                    return;
+                };
+                this.list_seq += 1;
+                let list_seq = this.list_seq;
+                let epoch = this.source_epoch;
+                this.list_title = format!("Results for “{query}”").into();
+                this.status = "Loading…".into();
                 let songs_title: SharedString = format!("Songs matching “{query}”").into();
-                this.load_list(
-                    format!("Results for “{query}”"),
-                    move |c| {
-                        let found = c.search(&query)?;
-                        Ok((
-                            List::Shelves(search_shelves(found.artists, found.albums)),
-                            Some(Detail::Tracks(songs_title, found.tracks)),
-                        ))
-                    },
-                    cx,
-                );
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_spawn(async move { provider.search(&query) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if this.list_seq != list_seq || !is_current(epoch, this.source_epoch) {
+                            return;
+                        }
+                        match result {
+                            Ok(found) => {
+                                let shelves = search_shelves(found.artists, found.albums);
+                                let cards: usize = shelves.iter().map(|s| s.items.len()).sum();
+                                let count = cards + found.tracks.len() + found.videos.len();
+                                this.status = format!("{count} items").into();
+                                this.list = List::Shelves(shelves);
+                                this.detail = Detail::Tracks(songs_title, found.tracks);
+                                this.search_videos = found.videos;
+                                this.show_tracks = false;
+                            }
+                            Err(e) => this.status = format!("{e:#}").into(),
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
             })
             .ok();
         })
@@ -3977,6 +4431,40 @@ impl Main {
     }
 
     fn load_collection(&mut self, target: Collection, browsing: Option<u64>, cx: &mut Context<Self>) {
+        if let Collection::Playlist(ref id) = target
+            && crate::buckets::is_bucket(id)
+        {
+            let Some(bucket) = self.buckets.get(id.as_str()).cloned() else {
+                return;
+            };
+            let sources = self.sources.clone();
+            self.play_seq += 1;
+            let seq = self.play_seq;
+            cx.spawn(async move |this, cx| {
+                let (playlist, songs) = cx
+                    .background_spawn(async move { bucket.resolve(&sources) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if seq != this.play_seq {
+                        return;
+                    }
+                    let playable: Vec<Track> = songs
+                        .into_iter()
+                        .filter(|t| this.sources.provider(t.id.source()).is_some())
+                        .collect();
+                    let start = if this.queue.shuffle() == Shuffle::Tracks && !playable.is_empty() {
+                        fastrand::usize(..playable.len())
+                    } else {
+                        0
+                    };
+                    let first = this.queue.play_playlist(playlist, playable, start);
+                    this.play_song(first, cx);
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         let Some(provider) = self.sources.provider(target.source()) else {
             return;
         };
@@ -4216,7 +4704,22 @@ impl Main {
             })
             .when(!upcoming.is_empty(), |d| {
                 let rows = upcoming.clone();
+                let mut save_songs: Vec<Track> = self.queue.current().cloned().into_iter().collect();
+                save_songs.extend(upcoming.iter().cloned());
                 d.child(
+                    div()
+                        .pb_2()
+                        .flex()
+                        .justify_end()
+                        .child(button(
+                            "save-queue-bucket",
+                            "Save queue as bucket",
+                            cx.listener(move |this, _, _, cx| {
+                                this.start_naming(NamingFor::NewBucket(save_songs.clone()), cx)
+                            }),
+                        )),
+                )
+                .child(
                     uniform_list(
                         "up-next",
                         rows.len(),
@@ -4237,12 +4740,16 @@ impl Main {
             .gap_1()
             .min_w(px(0.))
             .child(match self.queue.origin() {
-                Some((p, _)) if self.sources.provider(p.id.source()).is_some() => div()
-                    .id("np-playlist")
-                    .text_xs()
-                    .text_color(dim())
-                    .truncate()
-                    .cursor_pointer()
+                Some((p, _))
+                    if self.sources.provider(p.id.source()).is_some()
+                        || (crate::buckets::is_bucket(&p.id)
+                            && self.buckets.get(p.id.as_str()).is_some()) =>
+                    div()
+                        .id("np-playlist")
+                        .text_xs()
+                        .text_color(dim())
+                        .truncate()
+                        .cursor_pointer()
                     .hover(|s| s.text_color(self.accent))
                     .child(format!("PLAYING FROM  ·  {}", p.name))
                     .on_click(cx.listener(|this, _, _, cx| this.return_to_playlist(cx)))
@@ -6848,6 +7355,49 @@ impl Main {
                 div()
                     .flex()
                     .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(dim()).child("Search"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(dim())
+                            .child("YouTube Music videos layout (A/B test)"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .children(
+                                [
+                                    (true, "Beside songs"),
+                                    (false, "Below songs"),
+                                ]
+                                .map(|(beside, label)| {
+                                    let active = self.settings.search_videos_beside == beside;
+                                    button(
+                                        label,
+                                        label,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.settings.search_videos_beside = beside;
+                                            this.save_settings(cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .when(active, |d| d.bg(glass_hover()).text_color(self.accent))
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(dim())
+                            .child("Beside songs places videos in a second column when wide enough, and stacks below when narrow."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
                     .items_start()
                     .gap_1()
                     .child(div().text_xs().text_color(dim()).child("Updates"))
@@ -7299,6 +7849,11 @@ impl Main {
     }
 
     fn on_unfocus(&mut self, _: &Unfocus, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.bucket_search_results.is_empty() || self.bucket_searching {
+            self.bucket_search_results.clear();
+            self.bucket_searching = false;
+            cx.notify();
+        }
         window.focus(&self.focus, cx);
     }
 
@@ -7521,7 +8076,7 @@ impl Main {
     }
 
     fn can_add_to_playlists(&self) -> bool {
-        self.sources.active().is_some_and(|p| p.can_add_to_playlists())
+        self.sources.active().is_some()
     }
 
     fn edits_files(&self) -> bool {
@@ -7965,6 +8520,15 @@ impl Main {
                             .child(self.status.clone()),
                     ),
             )
+            .when(self.view == View::Playlists, |d| {
+                d.child(button(
+                    "new-bucket-btn",
+                    "+ New bucket",
+                    cx.listener(|this, _, _, cx| {
+                        this.start_naming(NamingFor::NewBucket(Vec::new()), cx)
+                    }),
+                ))
+            })
             .when(tabs, |d| {
                 d.child(
                     div()
@@ -8233,41 +8797,171 @@ impl Main {
         if moving {
             window.request_animation_frame();
         }
-        // A search lists its songs under its artists and albums.
+        // A search lists its songs (and YouTube videos, if any) under its artists and albums.
         if self.view == View::Search && matches!(self.detail, Detail::Tracks(..)) {
             let total = self.detail.songs().len();
-            if total > 0 {
-                rows.push(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .child(
+            let videos_total = self.search_videos.len();
+            let songs_col = (total > 0).then(|| {
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .pb_2()
+                            .text_lg()
+                            .font_weight(weight(FontWeight::SEMIBOLD, true))
+                            .child("Songs"),
+                    )
+                    .children(self.track_rows(0..total.min(SEARCH_SONGS), cx))
+                    .when(total > SEARCH_SONGS, |d| {
+                        d.child(
                             div()
-                                .pb_2()
-                                .text_lg()
-                                .font_weight(weight(FontWeight::SEMIBOLD, true))
-                                .child("Songs"),
+                                .id("all-songs")
+                                .px_2()
+                                .pt_2()
+                                .text_xs()
+                                .text_color(dim())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(self.accent))
+                                .child(format!("Show all {total} songs"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_tracks = true;
+                                    cx.notify();
+                                })),
                         )
-                        .children(self.track_rows(0..total.min(SEARCH_SONGS), cx))
-                        .when(total > SEARCH_SONGS, |d| {
-                            d.child(
+                    })
+            });
+            let videos_col = (videos_total > 0).then(|| {
+                let can_add = self.can_add_to_playlists();
+                let playing = self.queue.current().map(|s| s.id.clone());
+                let video_rows: Vec<Div> = self
+                    .search_videos
+                    .iter()
+                    .take(SEARCH_SONGS)
+                    .enumerate()
+                    .map(|(ix, video)| {
+                        let v_play = video.clone();
+                        let v_queue = video.clone();
+                        let v_pl = video.clone();
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .px_2()
+                            .rounded_md()
+                            .hover(|s| s.bg(glass()))
+                            .when(playing.as_ref() == Some(&video.id), |d| {
+                                d.text_color(self.accent)
+                            })
+                            .child(
                                 div()
-                                    .id("all-songs")
+                                    .id(("search-video", ix))
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .py_1()
+                                    .px_1()
+                                    .min_w(px(0.))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.play_seq += 1;
+                                        let list = this.search_videos.clone();
+                                        let start = list
+                                            .iter()
+                                            .position(|t| t.id == v_play.id)
+                                            .unwrap_or(0);
+                                        let first = this.queue.play(list, start);
+                                        this.play_song(first, cx);
+                                    }))
+                                    .child(two_lines(
+                                        video.title.clone(),
+                                        artist_album(&video.artist, &video.album),
+                                    ))
+                                    .child(div().text_color(dim()).child(mmss(video.duration as u64))),
+                            )
+                            .child(
+                                div()
+                                    .id(("search-video-queue", ix))
                                     .px_2()
-                                    .pt_2()
                                     .text_xs()
                                     .text_color(dim())
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(self.accent))
-                                    .child(format!("Show all {total} songs"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_tracks = true;
+                                    .child("+ queue")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.queue.enqueue(v_queue.clone());
+                                        if this.queue.current().is_none() {
+                                            this.play_seq += 1;
+                                            let next = this.queue.next(false);
+                                            this.play_song(next, cx);
+                                        }
                                         cx.notify();
                                     })),
                             )
-                        }),
-                );
+                            .when(can_add, |d| {
+                                d.child(
+                                    div()
+                                        .id(("search-video-pl", ix))
+                                        .px_2()
+                                        .text_xs()
+                                        .text_color(dim())
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(self.accent))
+                                        .child("+ playlist")
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                                this.open_playlist_menu(
+                                                    vec![v_pl.clone()],
+                                                    e.position,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                )
+                            })
+                    })
+                    .collect();
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .pb_2()
+                            .text_lg()
+                            .font_weight(weight(FontWeight::SEMIBOLD, true))
+                            .child("Videos"),
+                    )
+                    .children(video_rows)
+            });
+            let content_w =
+                f32::from(window.viewport_size().width) - self.sidebar_width() - 2. * GALLERY_PAD;
+            let beside = self.settings.search_videos_beside && content_w >= 860.;
+            match (songs_col, videos_col) {
+                (Some(songs), Some(videos)) if beside => {
+                    rows.push(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_start()
+                            .gap_6()
+                            .child(songs)
+                            .child(videos),
+                    );
+                }
+                (songs, videos) => {
+                    if let Some(songs) = songs {
+                        rows.push(songs.flex_none());
+                    }
+                    if let Some(videos) = videos {
+                        rows.push(videos.flex_none());
+                    }
+                }
             }
         }
         div()
@@ -8719,7 +9413,11 @@ impl Main {
             }
             List::Playlists(p) => {
                 let p = &p[ix];
-                let about = navigation::playlist_info(p);
+                let about = if crate::buckets::is_bucket(&p.id) {
+                    format!("Bucket · {}", navigation::playlist_info(p))
+                } else {
+                    navigation::playlist_info(p)
+                };
                 (
                     p.cover.clone(),
                     p.name.clone(),
@@ -8729,7 +9427,15 @@ impl Main {
             }
             _ => unreachable!("tiles are albums or playlists"),
         };
-        let cover = self.cover(cover.as_ref(), TILE_W - 16., cx);
+        let cover_el = match &open {
+            Open::Playlist(id) if crate::buckets::is_bucket(id) => {
+                self.bucket_cover_box(id.as_str(), TILE_W - 16., cx)
+            }
+            _ => {
+                let cover = self.cover(cover.as_ref(), TILE_W - 16., cx);
+                cover_box(cover, TILE_W - 16.)
+            }
+        };
         let tile = div()
             .id(("tile", ix))
             .w(px(TILE_W))
@@ -8740,7 +9446,7 @@ impl Main {
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(glass()))
-            .child(cover_box(cover, TILE_W - 16.))
+            .child(cover_el)
             .child(div().pt_1().truncate().child(name))
             .child(div().truncate().text_xs().text_color(dim()).child(under));
         self.library_clicks(tile, open, cx)
@@ -8771,7 +9477,11 @@ impl Main {
                     }
                     List::Playlists(p) => {
                         let p = &p[ix];
-                        let about = navigation::playlist_info(p);
+                        let about = if crate::buckets::is_bucket(&p.id) {
+                            format!("Bucket · {}", navigation::playlist_info(p))
+                        } else {
+                            navigation::playlist_info(p)
+                        };
                         (
                             p.cover.clone(),
                             p.name.clone(),
@@ -8803,7 +9513,15 @@ impl Main {
                     // Drawn by `home_page`; the list column never asks for these rows.
                     List::Home(_) | List::Shelves(_) => (None, String::new(), String::new(), Open::Decade(0)),
                 };
-                let cover = self.cover(cover_id.as_ref(), 40., cx);
+                let cover_el = match &open {
+                    Open::Playlist(id) if crate::buckets::is_bucket(id) => {
+                        self.bucket_cover_box(id.as_str(), 40., cx)
+                    }
+                    _ => {
+                        let cover = self.cover(cover_id.as_ref(), 40., cx);
+                        cover_box(cover, 40.)
+                    }
+                };
                 let selected = match (&open, &self.detail) {
                     (Open::Album(id), Detail::Album(a, _)) => *id == a.id,
                     (Open::Playlist(id), Detail::Playlist(p, _, _)) => *id == p.id,
@@ -8820,11 +9538,63 @@ impl Main {
                     .cursor_pointer()
                     .when(selected, |d| d.bg(glass()))
                     .hover(|s| s.bg(glass()))
-                    .child(cover_box(cover, 40.))
+                    .child(cover_el)
                     .child(two_lines(top, bottom));
                 self.library_clicks(row, open, cx)
             })
             .collect()
+    }
+
+    /// 2×2 collage of four unique-album covers for a bucket playlist, or a theme-matched
+    /// generic playlist icon when fewer than four unique album names have artwork.
+    fn bucket_cover_box(&mut self, bucket_id: &str, side: f32, cx: &mut Context<Self>) -> Div {
+        let keys = self
+            .buckets
+            .get(bucket_id)
+            .and_then(|b| b.collage_covers());
+        if let Some([c0, c1, c2, c3]) = keys {
+            let half = (side / 2.).max(1.);
+            let imgs = [
+                self.cover(Some(&c0), half, cx),
+                self.cover(Some(&c1), half, cx),
+                self.cover(Some(&c2), half, cx),
+                self.cover(Some(&c3), half, cx),
+            ];
+            let tile = |image: Option<Arc<Image>>| {
+                let cell = div().size(px(half)).overflow_hidden().bg(glass());
+                match image {
+                    Some(image) => cell.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                    None => cell,
+                }
+            };
+            return div()
+                .size(px(side))
+                .flex_none()
+                .rounded(px(4.))
+                .overflow_hidden()
+                .bg(glass())
+                .when(aero(), |d| d.border_1().border_color(rgba(AERO_EDGE)))
+                .flex()
+                .flex_col()
+                .child(div().flex().child(tile(imgs[0].clone())).child(tile(imgs[1].clone())))
+                .child(div().flex().child(tile(imgs[2].clone())).child(tile(imgs[3].clone())));
+        }
+        let icon_side = (side * 0.42).clamp(18., 64.);
+        div()
+            .size(px(side))
+            .flex_none()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(if aero() { rgba(0x14202cb3) } else { glass() })
+            .when(aero(), |d| d.border_1().border_color(rgba(AERO_EDGE)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(navigation::icon(
+                crate::icons::Nav::Playlists,
+                self.settings.theme,
+                icon_side,
+            ))
     }
 
     fn detail_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8892,12 +9662,7 @@ impl Main {
                                                     MouseButton::Left,
                                                     cx.listener(
                                                         |this, e: &MouseDownEvent, _, cx| {
-                                                            let songs = this
-                                                                .detail
-                                                                .songs()
-                                                                .iter()
-                                                                .map(|s| s.id.clone())
-                                                                .collect();
+                                                            let songs = this.detail.songs().to_vec();
                                                             this.open_playlist_menu(
                                                                 songs, e.position, cx,
                                                             );
@@ -8931,59 +9696,304 @@ impl Main {
             }
             Detail::Playlist(playlist, songs, seconds) => {
                 let playlist = playlist.clone();
+                let is_bucket = crate::buckets::is_bucket(&playlist.id);
+                let bucket_meta = is_bucket
+                    .then(|| self.buckets.get(playlist.id.as_str()).cloned())
+                    .flatten();
                 let about = format!(
-                    "{} · {}",
+                    "{}{} · {}",
+                    if is_bucket { "Multi-source bucket · " } else { "" },
                     self::songs(songs.len()),
                     length(*seconds)
                 );
                 let editable = playlist.editable;
-                let cover = self.cover(playlist.cover.as_ref(), 160., cx);
+                let cover_el = if is_bucket {
+                    self.bucket_cover_box(playlist.id.as_str(), 160., cx)
+                } else {
+                    let cover = self.cover(playlist.cover.as_ref(), 160., cx);
+                    cover_box(cover, 160.)
+                };
                 let armed = self
                     .delete_armed
                     .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
+                let all_sources = self.sources.list();
+                let bucket_id_for_search = playlist.id.id.clone();
                 div()
                     .flex()
-                    .gap_4()
-                    .p_4()
-                    .items_end()
-                    .child(cover_box(cover, 160.))
+                    .flex_col()
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .min_w(px(0.))
-                            .child(self.pin_button(&playlist, cx))
+                            .gap_4()
+                            .p_4()
+                            .items_end()
+                            .child(cover_el)
                             .child(
                                 div()
-                                    .text_2xl()
-                                    .font_weight(weight(FontWeight::BOLD, true))
-                                    .truncate()
-                                    .child(playlist.name.clone()),
-                            )
-                            .child(div().text_color(dim()).child(about))
-                            .child(self.play_buttons(cx).flex_wrap().items_center().when(editable, |d| {
-                                d.child(button(
-                                    "rename-playlist",
-                                    "Rename",
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.start_naming(NamingFor::Rename(playlist.clone()), cx)
-                                    }),
-                                ))
-                                .child(
-                                    button(
-                                        "delete-playlist",
-                                        if armed {
-                                            "Delete? Press again"
-                                        } else {
-                                            "Delete"
-                                        },
-                                        cx.listener(|this, _, _, cx| this.delete_playlist(cx)),
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .min_w(px(0.))
+                                    .child(self.pin_button(&playlist, cx))
+                                    .child(
+                                        div()
+                                            .text_2xl()
+                                            .font_weight(weight(FontWeight::BOLD, true))
+                                            .truncate()
+                                            .child(playlist.name.clone()),
                                     )
-                                    .when(armed, |d| d.text_color(self.accent)),
-                                )
-                            })),
+                                    .child(div().text_color(dim()).child(about))
+                                    .child(
+                                        self.play_buttons(cx)
+                                            .flex_wrap()
+                                            .items_center()
+                                            .when_some(bucket_meta.clone(), |d, bucket| {
+                                                let bid = bucket.id.clone();
+                                                let label = match bucket.mix {
+                                                    crate::buckets::MixMode::Manual => "Mix: Order",
+                                                    crate::buckets::MixMode::Interleaved => "Mix: Interleave",
+                                                    crate::buckets::MixMode::Shuffled => "Mix: Shuffle",
+                                                };
+                                                d.child(button(
+                                                    "bucket-mix",
+                                                    label,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.cycle_bucket_mix(bid.clone(), cx)
+                                                    }),
+                                                ))
+                                            })
+                                            .when(editable, |d| {
+                                                d.child(button(
+                                                    "rename-playlist",
+                                                    "Rename",
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.start_naming(
+                                                            NamingFor::Rename(playlist.clone()),
+                                                            cx,
+                                                        )
+                                                    }),
+                                                ))
+                                                .child(
+                                                    button(
+                                                        "delete-playlist",
+                                                        if armed {
+                                                            "Delete? Press again"
+                                                        } else {
+                                                            "Delete"
+                                                        },
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.delete_playlist(cx)
+                                                        }),
+                                                    )
+                                                    .when(armed, |d| d.text_color(self.accent)),
+                                                )
+                                            }),
+                                    ),
+                            ),
                     )
+                    .when_some(bucket_meta, |d, bucket| {
+                        let bid = bucket.id.clone();
+                        let enabled = bucket.sources.clone();
+                        d.child(
+                            div()
+                                .px_4()
+                                .pb_2()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(dim())
+                                                .pr_1()
+                                                .child("Sources:"),
+                                        )
+                                        .children({
+                                            let has_yt = all_sources.iter().any(|i| {
+                                                i.kind == crate::provider::SourceKind::YouTube
+                                            });
+                                            let mut pills: Vec<Stateful<Div>> = all_sources
+                                                .into_iter()
+                                                .enumerate()
+                                                .map(|(ix, info)| {
+                                                    let on = enabled.is_empty()
+                                                        || enabled.contains(&info.id);
+                                                    let bid = bid.clone();
+                                                    let sid = info.id.clone();
+                                                    filter_pill(
+                                                        ("bucket-src", ix),
+                                                        info.kind.name(),
+                                                        on,
+                                                        self.accent,
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            this.toggle_bucket_source(
+                                                                bid.clone(),
+                                                                sid.clone(),
+                                                                cx,
+                                                            )
+                                                        }),
+                                                    )
+                                                })
+                                                .collect();
+                                            if has_yt {
+                                                pills.push(filter_pill(
+                                                    "bucket-yt-videos",
+                                                    "YT Videos",
+                                                    self.bucket_search_yt_videos,
+                                                    self.accent,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.bucket_search_yt_videos =
+                                                            !this.bucket_search_yt_videos;
+                                                        if !this
+                                                            .bucket_search
+                                                            .read(cx)
+                                                            .text()
+                                                            .trim()
+                                                            .is_empty()
+                                                        {
+                                                            this.run_bucket_search(cx);
+                                                        } else {
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                ));
+                                            }
+                                            pills
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .on_key_down(cx.listener(
+                                            |this, e: &gpui::KeyDownEvent, _, cx| {
+                                            if e.keystroke.key == "escape"
+                                                && (!this.bucket_search_results.is_empty()
+                                                    || this.bucket_searching)
+                                            {
+                                                this.bucket_search_results.clear();
+                                                this.bucket_searching = false;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .when(aero(), |d| {
+                                                    d.rounded(px(4.))
+                                                        .bg(aero_tint(0.24, 0.10, 0.72))
+                                                        .border_1()
+                                                        .border_color(aero_tint(0.35, 0.80, 0.35))
+                                                })
+                                                .when(!aero(), |d| {
+                                                    d.rounded_md()
+                                                        .border_1()
+                                                        .border_color(accent_wash(self.accent, 0.22))
+                                                })
+                                                .child(self.bucket_search.clone()),
+                                        )
+                                        .child(button(
+                                            "bucket-search-go",
+                                            if self.bucket_searching {
+                                                "Searching…"
+                                            } else {
+                                                "Search"
+                                            },
+                                            cx.listener(|this, _, _, cx| this.run_bucket_search(cx)),
+                                        )),
+                                )
+                                .when(!self.bucket_search_results.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("bucket-search-results")
+                                            .max_h(px(180.))
+                                            .overflow_y_scroll()
+                                            .rounded_md()
+                                            .bg(panel())
+                                            .border_1()
+                                            .border_color(if aero() {
+                                                rgba(AERO_EDGE)
+                                            } else {
+                                                glass_hover()
+                                            })
+                                            .p_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_px()
+                                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                                this.bucket_search_results.clear();
+                                                this.bucket_searching = false;
+                                                cx.notify();
+                                            }))
+                                            .children(
+                                                self.bucket_search_results
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(ix, (track, is_video))| {
+                                                        let badge = if *is_video {
+                                                            "YouTube Video".to_owned()
+                                                        } else {
+                                                            self.source_badge(track.id.source())
+                                                        };
+                                                        let add_track = track.clone();
+                                                        let bid = bucket_id_for_search.clone();
+                                                        div()
+                                                            .id(("bucket-hit", ix))
+                                                            .px_2()
+                                                            .py_1()
+                                                            .rounded_sm()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(glass_hover()))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.add_to_bucket(
+                                                                        bid.clone(),
+                                                                        vec![add_track.clone()],
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w(px(0.))
+                                                                    .truncate()
+                                                                    .text_xs()
+                                                                    .child(format!(
+                                                                        "{} — {}",
+                                                                        track.title, track.artist
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(dim())
+                                                                    .child(badge),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .px_2()
+                                                                    .text_xs()
+                                                                    .text_color(self.accent)
+                                                                    .child("+ Add"),
+                                                            )
+                                                    }),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
             }
             Detail::Tracks(title, tracks) => div()
                 .flex()
@@ -9129,6 +10139,7 @@ impl Main {
     fn track_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Div> {
         let show_album = matches!(self.detail, Detail::Tracks(..) | Detail::Playlist(..));
         let in_playlist = matches!(self.detail, Detail::Playlist(..));
+        let in_bucket = matches!(&self.detail, Detail::Playlist(p, _, _) if crate::buckets::is_bucket(&p.id));
         let detail_seq = self.detail_seq;
         let own_playlist = matches!(&self.detail, Detail::Playlist(p, _, _) if p.editable) && !self.playlist_busy;
         let can_add = self.can_add_to_playlists();
@@ -9137,6 +10148,7 @@ impl Main {
             range.map(|ix| {
                 let song = &self.detail.songs()[ix];
                 let starred = song.starred.is_some();
+                let source_badge = in_bucket.then(|| self.source_badge(song.id.source()));
                 let title = if show_album {
                     two_lines(
                         song.title.clone(),
@@ -9190,6 +10202,28 @@ impl Main {
                                 d.child(div().w(px(22.)).text_color(dim()).child(number))
                             })
                             .child(title)
+                            .when_some(source_badge, |d, badge| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py_px()
+                                        .rounded(px(if aero() { 4. } else { 3. }))
+                                        .bg(if aero() {
+                                            aero_tint(0.26, 0.12, 0.70)
+                                        } else {
+                                            accent_wash(self.accent, 0.10)
+                                        })
+                                        .border_1()
+                                        .border_color(if aero() {
+                                            aero_tint(0.40, 0.80, 0.28)
+                                        } else {
+                                            accent_wash(self.accent, 0.20)
+                                        })
+                                        .text_xs()
+                                        .text_color(dim())
+                                        .child(badge),
+                                )
+                            })
                             .child(div().text_color(dim()).child(mmss(song.duration as u64))),
                     )
                     .child(
@@ -9204,7 +10238,7 @@ impl Main {
                             .on_click(cx.listener(move |this, _, _, cx| this.enqueue(ix, cx))),
                     )
                     .when(can_add && !in_playlist, |d| {
-                        let song = song.id.clone();
+                        let song = song.clone();
                         d.child(
                             div()
                                 .id(("to-playlist", ix))
@@ -9926,6 +10960,8 @@ impl Main {
         }
         match aero_controls(self.settings.aero.style) {
             AeroControls::Capsule => {
+                let end_hover = aero_tint(0.65, 0.72, 0.22);
+                let capsule_border = aero_tint(0.38, 0.76, 0.78);
                 let end = |id: &'static str, kind: Glyph| {
                     div()
                         .id(id)
@@ -9936,7 +10972,7 @@ impl Main {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgba(0x7fd0ff33)))
+                        .hover(move |s| s.bg(end_hover))
                         .active(|s| s.bg(rgba(0x00000040)))
                         .child(glyph(kind, 15., rgb(0xffffff)))
                 };
@@ -9954,7 +10990,7 @@ impl Main {
                             .h(px(34.))
                             .rounded_full()
                             .border_1()
-                            .border_color(rgba(0x9fc8e0cc))
+                            .border_color(capsule_border)
                             .bg(dark_glass())
                             .child(sheen(0.46, 0x66))
                             .child(
@@ -10921,7 +11957,6 @@ impl Shell {
             failed: self.aero_failed.clone(),
             aero: self.aero.clone(),
             bubbles: self.bubbles.clone(),
-            lenses: self.lenses.clone(),
             cover_lenses: self.cover_lenses.clone(),
             liquid: self.liquid.clone(),
         }
@@ -11029,6 +12064,14 @@ impl Shell {
         // The live glass materials sample the wallpaper on the GPU; no CPU lens images.
         #[cfg(target_os = "macos")]
         if glass {
+            return;
+        }
+        // On Windows, `aero_layer` draws all background glass bubbles in one instanced shader
+        // pass directly on the underlay, so no per-bubble LiquidGlass snapshots are needed.
+        #[cfg(windows)]
+        if self.aero_external {
+            let old = self.lenses.replace(Vec::new());
+            drop_stale(old, &self.lenses.borrow(), window);
             return;
         }
         // Every step, so the bend moves with the bubble.
@@ -11625,20 +12668,14 @@ impl Render for Shell {
         let album_external = false;
         #[cfg(target_os = "macos")]
         let xrb_external = theme == Theme::Xrb && self.xrb_layer.is_some();
-        // Soap uses retained visuals at either rate. Glass only benefits from its
-        // own swap chains at display rate. Detach before XRB takes the underlay.
+        // Both soap (retained visuals) and glass (single instanced underlay pass) run on
+        // DirectComposition layers at either rate, avoiding GPUI UI redraws.
         #[cfg(windows)]
         let (aero_external, aero_over) = {
             let main = self.main.read(cx);
             let on = !self.aero_failed.get()
                 && self.aero.borrow().pixels.is_some()
-                && aero_look.is_some_and(|look| {
-                    look.bubbles
-                        && (!look.glass
-                            || (look.full_rate
-                                && look.bend_covers
-                                && matches!(*self.liquid.borrow(), Some(Ok(_)))))
-                });
+                && aero_look.is_some_and(|look| look.bubbles);
             if !on {
                 *self.aero_layers.borrow_mut() = None;
             }
@@ -12324,32 +13361,39 @@ fn button(
             .child(label)
             .on_click(on_click);
     }
-    // A glossy button in Frutiger Aero styling: a glassy body with a bright edge, a hard-edged shine
-    // over its top half, a sky-blue glow on hover, darker when pressed.
+    // A glossy button in Frutiger Aero styling: a smoky glass body subtly tinted to the
+    // wallpaper/album hue, with a bright specular shine over its top half and a tinted glow
+    // on hover.
+    let top_idle = aero_tint(0.24, 0.20, 0.72);
+    let bot_idle = aero_tint(0.26, 0.08, 0.80);
+    let top_hover = aero_tint(0.54, 0.42, 0.78);
+    let bot_hover = aero_tint(0.58, 0.22, 0.84);
+    let border_hover = aero_tint(0.55, 0.86, 0.70);
+    let top_active = aero_tint(0.58, 0.18, 0.86);
+    let bot_active = aero_tint(0.54, 0.38, 0.82);
     button
         .relative()
         .rounded(px(4.))
         .border_1()
         .border_color(rgba(0xffffff59))
-        // A dark smoky body, so the white label reads over any wallpaper.
         .bg(gpui::linear_gradient(
             180.,
-            stop(0x2a3c4cb3, 0.),
-            stop(0x0c141cc7, 1.),
+            gpui::linear_color_stop(top_idle, 0.),
+            gpui::linear_color_stop(bot_idle, 1.),
         ))
-        .hover(|s| {
+        .hover(move |s| {
             s.bg(gpui::linear_gradient(
                 180.,
-                stop(0x2f78bcc7, 0.),
-                stop(0x0f365ed1, 1.),
+                gpui::linear_color_stop(top_hover, 0.),
+                gpui::linear_color_stop(bot_hover, 1.),
             ))
-            .border_color(rgba(0xc8ecffb3))
+            .border_color(border_hover)
         })
-        .active(|s| {
+        .active(move |s| {
             s.bg(gpui::linear_gradient(
                 180.,
-                stop(0x0c2a4ad9, 0.),
-                stop(0x2a6aa8d1, 1.),
+                gpui::linear_color_stop(top_active, 0.),
+                gpui::linear_color_stop(bot_active, 1.),
             ))
         })
         .child(
@@ -12364,6 +13408,120 @@ fn button(
                     180.,
                     stop(0xffffff52, 0.),
                     stop(0xffffff1a, 1.),
+                )),
+        )
+        .child(div().relative().child(label))
+        .on_click(on_click)
+}
+
+fn filter_pill(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    on: bool,
+    accent: Rgba,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let pill = div()
+        .id(id)
+        .px(px(10.))
+        .py(px(3.))
+        .text_xs()
+        .cursor_pointer();
+    if !aero() {
+        return pill
+            .rounded_md()
+            .border_1()
+            .border_color(if on {
+                accent_wash(accent, 0.34)
+            } else {
+                rgba(0xffffff14)
+            })
+            .bg(if on { accent_wash(accent, 0.16) } else { glass() })
+            .text_color(if on { accent } else { dim() })
+            .hover(move |s| {
+                s.bg(if on {
+                    accent_wash(accent, 0.22)
+                } else {
+                    accent_wash(accent, 0.10)
+                })
+                .border_color(accent_wash(accent, 0.38))
+                .text_color(if on { accent } else { text() })
+            })
+            .child(label)
+            .on_click(on_click);
+    }
+    // Frutiger Aero glossy filter pill: subtly tinted to the live Aero hue when active,
+    // smoky glass with a faint hue echo when inactive.
+    let (top_bg, bot_bg, border, fg, shine_top, shine_bot) = if on {
+        (
+            aero_tint(0.52, 0.42, 0.78),
+            aero_tint(0.58, 0.22, 0.84),
+            aero_tint(0.55, 0.86, 0.70),
+            rgba(0xffffffff),
+            0xffffff59,
+            0xffffff1f,
+        )
+    } else {
+        (
+            aero_tint(0.22, 0.20, 0.62),
+            aero_tint(0.24, 0.08, 0.72),
+            rgba(0xffffff40),
+            rgba(0xd6e2eacc),
+            0xffffff33,
+            0xffffff0d,
+        )
+    };
+    let hover_top = if on {
+        aero_tint(0.58, 0.48, 0.84)
+    } else {
+        aero_tint(0.48, 0.38, 0.70)
+    };
+    let hover_bot = if on {
+        aero_tint(0.62, 0.26, 0.88)
+    } else {
+        aero_tint(0.52, 0.20, 0.78)
+    };
+    let hover_border = aero_tint(0.55, 0.88, 0.76);
+    let act_top = aero_tint(0.58, 0.18, 0.86);
+    let act_bot = aero_tint(0.54, 0.38, 0.82);
+    pill.relative()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(border)
+        .text_color(fg)
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(top_bg, 0.),
+            gpui::linear_color_stop(bot_bg, 1.),
+        ))
+        .hover(move |s| {
+            s.bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(hover_top, 0.),
+                gpui::linear_color_stop(hover_bot, 1.),
+            ))
+            .border_color(hover_border)
+            .text_color(rgb(0xffffff))
+        })
+        .active(move |s| {
+            s.bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(act_top, 0.),
+                gpui::linear_color_stop(act_bot, 1.),
+            ))
+        })
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(relative(0.5))
+                .rounded_t(px(3.))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    stop(shine_top, 0.),
+                    stop(shine_bot, 1.),
                 )),
         )
         .child(div().relative().child(label))
@@ -12409,9 +13567,14 @@ fn gloss(w: f32, h: f32, top: f32, alpha: f32) -> impl IntoElement {
     .inset_0()
 }
 
-/// Aero's dark smoky glass, for the capsule, 7's small buttons and the volume pill.
+/// Aero's dark smoky glass, subtly tinted to the wallpaper/album hue, for the capsule,
+/// 7's small buttons and the volume pill.
 fn dark_glass() -> gpui::Background {
-    gpui::linear_gradient(180., stop(0x3a5a70e6, 0.), stop(0x0a1620f2, 1.))
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(aero_tint(0.24, 0.28, 0.90), 0.),
+        gpui::linear_color_stop(aero_tint(0.28, 0.08, 0.95), 1.),
+    )
 }
 
 fn drop_shadow(y: f32, blur: f32, alpha: f32) -> gpui::BoxShadow {
@@ -12441,9 +13604,16 @@ fn sheen(height: f32, alpha: u32) -> Div {
         ))
 }
 
-/// Aero's glossy blue play orb: deep blue at the rim lightening to a cyan glow at the
-/// bottom, a bright shine over the top, a drop shadow under it.
+/// Aero's glossy play orb: subtly tinted to the wallpaper/album hue, deep at the rim
+/// lightening toward the bottom, with a bright shine over the top and a drop shadow under it.
 fn orb(id: &'static str, side: f32, face: Glyph) -> Stateful<Div> {
+    let border = aero_tint(0.50, 0.88, 0.80);
+    let top_idle = aero_tint(0.62, 0.28, 1.0);
+    let bot_idle = aero_tint(0.68, 0.54, 1.0);
+    let top_hover = aero_tint(0.66, 0.34, 1.0);
+    let bot_hover = aero_tint(0.74, 0.64, 1.0);
+    let top_active = aero_tint(0.64, 0.18, 1.0);
+    let bot_active = aero_tint(0.64, 0.44, 1.0);
     div()
         .id(id)
         .size(px(side))
@@ -12452,25 +13622,25 @@ fn orb(id: &'static str, side: f32, face: Glyph) -> Stateful<Div> {
         .rounded_full()
         .cursor_pointer()
         .border_1()
-        .border_color(rgba(0xcdeeffcc))
+        .border_color(border)
         .bg(gpui::linear_gradient(
             180.,
-            stop(0x0f4c8eff, 0.),
-            stop(0x4cc8f8ff, 1.),
+            gpui::linear_color_stop(top_idle, 0.),
+            gpui::linear_color_stop(bot_idle, 1.),
         ))
         .shadow(vec![drop_shadow(2., 5., 0.55)])
-        .hover(|s| {
+        .hover(move |s| {
             s.bg(gpui::linear_gradient(
                 180.,
-                stop(0x1458a0ff, 0.),
-                stop(0x7fe0ffff, 1.),
+                gpui::linear_color_stop(top_hover, 0.),
+                gpui::linear_color_stop(bot_hover, 1.),
             ))
         })
-        .active(|s| {
+        .active(move |s| {
             s.bg(gpui::linear_gradient(
                 180.,
-                stop(0x062a54ff, 0.),
-                stop(0x2a9ad8ff, 1.),
+                gpui::linear_color_stop(top_active, 0.),
+                gpui::linear_color_stop(bot_active, 1.),
             ))
         })
         .child(gloss(0.74, 0.46, 0.04, 0.85))
@@ -12487,6 +13657,12 @@ fn orb(id: &'static str, side: f32, face: Glyph) -> Stateful<Div> {
 
 /// Aero's small round glass button.
 fn glass_ball(id: &'static str, side: f32, kind: Glyph) -> Stateful<Div> {
+    let border_idle = aero_tint(0.38, 0.76, 0.78);
+    let border_hover = aero_tint(0.55, 0.88, 1.0);
+    let top_hover = aero_tint(0.52, 0.42, 0.90);
+    let bot_hover = aero_tint(0.58, 0.22, 0.95);
+    let top_active = aero_tint(0.58, 0.18, 0.95);
+    let bot_active = aero_tint(0.54, 0.38, 0.90);
     div()
         .id(id)
         .size(px(side))
@@ -12495,22 +13671,22 @@ fn glass_ball(id: &'static str, side: f32, kind: Glyph) -> Stateful<Div> {
         .rounded_full()
         .cursor_pointer()
         .border_1()
-        .border_color(rgba(0x9fc8e0cc))
+        .border_color(border_idle)
         .bg(dark_glass())
         .shadow(vec![drop_shadow(1., 3., 0.5)])
-        .hover(|s| {
+        .hover(move |s| {
             s.bg(gpui::linear_gradient(
                 180.,
-                stop(0x2f78bce6, 0.),
-                stop(0x0f365ef2, 1.),
+                gpui::linear_color_stop(top_hover, 0.),
+                gpui::linear_color_stop(bot_hover, 1.),
             ))
-            .border_color(rgba(0xc8ecffff))
+            .border_color(border_hover)
         })
-        .active(|s| {
+        .active(move |s| {
             s.bg(gpui::linear_gradient(
                 180.,
-                stop(0x0c2a4af2, 0.),
-                stop(0x2a6aa8e6, 1.),
+                gpui::linear_color_stop(top_active, 0.),
+                gpui::linear_color_stop(bot_active, 1.),
             ))
         })
         .child(gloss(0.72, 0.44, 0.05, 0.5))
@@ -12685,15 +13861,33 @@ fn cover_box(image: Option<Arc<Image>>, side: f32) -> Div {
 /// touchpads send pixels and move smoothly, 5% per 20 px.
 fn volume_step(delta: ScrollDelta) -> f32 {
     match delta {
-        ScrollDelta::Lines(lines) if lines.y > 0. => 0.05,
-        ScrollDelta::Lines(lines) if lines.y < 0. => -0.05,
-        ScrollDelta::Lines(_) => 0.,
+        ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) if lines.y > 0. => 0.05,
+        ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) if lines.y < 0. => -0.05,
+        ScrollDelta::Lines(_) | ScrollDelta::Pages(_) => 0.,
         ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 400.,
     }
 }
 
 fn aero() -> bool {
     AERO.load(Ordering::Relaxed)
+}
+
+fn aero_hue_norm() -> f32 {
+    icons::AERO_HUE.load(Ordering::Relaxed) as f32 / 360.
+}
+
+fn aero_tint(s: f32, l: f32, a: f32) -> Rgba {
+    gpui::Hsla {
+        h: aero_hue_norm(),
+        s,
+        l,
+        a,
+    }
+    .to_rgb()
+}
+
+fn accent_wash(accent: Rgba, alpha: f32) -> Rgba {
+    Rgba { a: alpha, ..accent }
 }
 
 /// The weight for text drawn at `weight`: as it is in other fonts, but with the default
@@ -12744,11 +13938,15 @@ fn surface(color: u32) -> gpui::Background {
     }
 }
 
-/// Menus, dialogs and sign-in cards: solid, or under Aero, smoky glass that stays
-/// readable over a bright wallpaper.
+/// Menus, dialogs and sign-in cards: solid, or under Aero, smoky glass subtly tinted to
+/// the wallpaper/album hue so it stays readable over any wallpaper.
 fn panel() -> gpui::Background {
     if aero() {
-        gpui::linear_gradient(180., stop(0x3c5466f2, 0.), stop(0x141c24f5, 1.))
+        gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(aero_tint(0.24, 0.28, 0.94), 0.),
+            gpui::linear_color_stop(aero_tint(0.26, 0.11, 0.96), 1.),
+        )
     } else {
         rgb(PANEL).into()
     }

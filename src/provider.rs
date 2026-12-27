@@ -329,6 +329,7 @@ pub struct SearchResults {
     pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
     pub tracks: Vec<Track>,
+    pub videos: Vec<Track>,
 }
 
 /// Snapshot captured when the listener chose a row to remove.
@@ -341,7 +342,8 @@ pub struct PlaylistRemoval {
 impl PlaylistRemoval {
     pub fn new(playlist: &PlaylistId, tracks: &[Track], index: usize) -> Option<Self> {
         let row = tracks.get(index)?;
-        if tracks.iter().any(|t| t.id.source() != playlist.source()) { return None; }
+        let multi_source = playlist.source().as_str() == crate::buckets::BUCKET_SOURCE_ID;
+        if !multi_source && tracks.iter().any(|t| t.id.source() != playlist.source()) { return None; }
         Some(Self {
             index,
             tracks: tracks.iter().map(|t| t.id.clone()).collect(),
@@ -513,7 +515,7 @@ pub trait Provider: Send + Sync {
     }
 
     /// A new playlist called `name` holding `songs`, in order.
-    fn create_playlist(&self, _name: &str, _songs: &[TrackId]) -> Result<()> {
+    fn create_playlist(&self, _name: &str, _songs: &[TrackId]) -> Result<PlaylistId> {
         anyhow::bail!("this source has no playlists")
     }
 
@@ -529,6 +531,12 @@ pub trait Provider: Send + Sync {
         _add: &[TrackId],
     ) -> Result<()> {
         anyhow::bail!("this source has no playlists")
+    }
+
+    /// Moves the track at `from` to `to` within `id`.
+    #[allow(dead_code)]
+    fn reorder_playlist(&self, _id: &PlaylistId, _from: usize, _to: usize) -> Result<()> {
+        anyhow::bail!("this source cannot reorder playlists")
     }
 
     fn delete_playlist(&self, _id: &PlaylistId) -> Result<()> {

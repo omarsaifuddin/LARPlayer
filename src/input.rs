@@ -68,6 +68,23 @@ fn word_boundary(text: &str, cursor: usize, forward: bool) -> usize {
     }
 }
 
+/// The Unicode word (or run) enclosing `cursor`, for double-click selection.
+fn word_range_at(text: &str, cursor: usize) -> Range<usize> {
+    if text.is_empty() {
+        return 0..0;
+    }
+    let at = cursor.min(text.len());
+    let mut last = 0..0;
+    for (start, part) in text.split_word_bound_indices() {
+        let end = start + part.len();
+        if at >= start && at < end {
+            return start..end;
+        }
+        last = start..end;
+    }
+    last
+}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -205,11 +222,24 @@ impl TextInput {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_selecting = true;
-        if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+        let index = self.index_for_mouse_position(event.position);
+        if event.click_count >= 3 || (event.click_count == 2 && self.masked) {
+            self.is_selecting = false;
+            self.selection_reversed = false;
+            self.selected_range = 0..self.content.len();
+            cx.notify();
+        } else if event.click_count == 2 {
+            self.is_selecting = false;
+            self.selection_reversed = false;
+            self.selected_range = word_range_at(&self.content, index);
+            cx.notify();
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.is_selecting = true;
+            if event.modifiers.shift {
+                self.select_to(index, window, cx);
+            } else {
+                self.move_to(index, window, cx)
+            }
         }
     }
 
@@ -742,4 +772,14 @@ fn long_input_keeps_caret_and_hit_testing_aligned() {
             assert_eq!(input.read(cx).scroll_x, px(0.));
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn double_click_word_range_selects_enclosing_word() {
+    let text = "one two three";
+    assert_eq!(&text[word_range_at(text, 0)], "one");
+    assert_eq!(&text[word_range_at(text, 5)], "two");
+    assert_eq!(&text[word_range_at(text, text.len())], "three");
+    assert_eq!(word_range_at("", 0), 0..0);
 }

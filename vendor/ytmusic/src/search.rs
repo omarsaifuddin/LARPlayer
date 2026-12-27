@@ -38,6 +38,11 @@ impl YtMusic {
         self.search_tracks(query, SONGS, use_auth).await
     }
 
+    /// Music videos only, returned separately from official songs.
+    pub async fn search_videos_with(&self, query: &str, use_auth: bool) -> Result<Vec<Track>> {
+        self.search_tracks(query, VIDEOS, use_auth).await
+    }
+
     async fn search_tracks(&self, query: &str, params: &str, use_auth: bool) -> Result<Vec<Track>> {
         let response = self
             .execute_with(

@@ -594,6 +594,10 @@ impl Provider for SpotifyProvider {
         true
     }
 
+    fn can_add_to_playlists(&self) -> bool {
+        true
+    }
+
     fn playlists(&self) -> Result<Vec<crate::provider::Playlist>> {
         self.runtime.block_on(crate::spotify_home::playlists(&self.session, &self.id))
     }
@@ -607,6 +611,64 @@ impl Provider for SpotifyProvider {
             .block_on(crate::spotify_home::playlist(&self.session, &self.id, id.as_str()))?;
         self.mark_tracks(&mut tracks);
         Ok((playlist, tracks))
+    }
+
+    fn create_playlist(
+        &self,
+        name: &str,
+        songs: &[TrackId],
+    ) -> Result<crate::provider::PlaylistId> {
+        self.runtime
+            .block_on(crate::spotify_home::create_playlist(&self.session, &self.id, name, songs))
+    }
+
+    fn update_playlist(
+        &self,
+        id: &crate::provider::PlaylistId,
+        name: Option<&str>,
+        add: &[TrackId],
+    ) -> Result<()> {
+        self.runtime.block_on(crate::spotify_home::update_playlist(
+            &self.session,
+            &self.id,
+            id,
+            name,
+            add,
+        ))
+    }
+
+    fn remove_playlist_entry(
+        &self,
+        id: &crate::provider::PlaylistId,
+        row: &crate::provider::PlaylistRemoval,
+    ) -> Result<()> {
+        self.runtime
+            .block_on(crate::spotify_home::remove_playlist_entry(
+                &self.session,
+                &self.id,
+                id,
+                row,
+            ))
+    }
+
+    fn reorder_playlist(
+        &self,
+        id: &crate::provider::PlaylistId,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        self.runtime.block_on(crate::spotify_home::reorder_playlist(
+            &self.session,
+            &self.id,
+            id,
+            from,
+            to,
+        ))
+    }
+
+    fn delete_playlist(&self, id: &crate::provider::PlaylistId) -> Result<()> {
+        self.runtime
+            .block_on(crate::spotify_home::delete_playlist(&self.session, &self.id, id))
     }
 
     fn has_radio(&self) -> bool {
@@ -692,7 +754,7 @@ impl Provider for SpotifyProvider {
             .collect();
         self.mark_albums(&mut albums);
         self.mark_tracks(&mut tracks);
-        Ok(SearchResults { artists, albums, tracks })
+        Ok(SearchResults { artists, albums, tracks, videos: Vec::new() })
     }
 
     fn starred(&self) -> Result<SearchResults> {
@@ -701,6 +763,7 @@ impl Provider for SpotifyProvider {
             artists: Vec::new(),
             albums: Vec::new(),
             tracks: self.saved_tracks()?,
+            videos: Vec::new(),
         })
     }
 

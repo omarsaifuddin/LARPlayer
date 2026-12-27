@@ -174,6 +174,28 @@ pub struct YouTubeProvider {
     http: ureq::Agent,
 }
 
+/// Where a YouTube Music source's rotated cookies are persisted.
+fn cookie_path(id: &SourceId) -> std::path::PathBuf {
+    crate::config::dir().join(format!("{id}.ytmusic.cookies.json"))
+}
+
+fn cookie_seed_path(id: &SourceId) -> std::path::PathBuf {
+    crate::config::dir().join(format!("{id}.ytmusic.cookies.seed"))
+}
+
+/// Removes persisted rotated cookies for a removed or re-signed-in YouTube Music source.
+pub fn forget(id: &SourceId) {
+    std::fs::remove_file(cookie_path(id)).ok();
+    std::fs::remove_file(cookie_seed_path(id)).ok();
+}
+
+fn seed_fingerprint(cookies: &str) -> String {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    cookies.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 impl YouTubeProvider {
     pub fn new(config: &SourceConfig, secret: &str) -> Result<Self> {
         let session = StoredSession::parse(secret).context("reading YouTube Music cookies")?;
@@ -182,14 +204,45 @@ impl YouTubeProvider {
             .enable_all()
             .build()
             .context("starting YouTube Music network runtime")?;
-        let mut api = YtMusic::with_cookies(session.cookies).as_user(session.authuser);
+        // If the user re-signed in with fresh cookies, clear the old persisted jar first so
+        // `persist_cookies` seeds from the fresh session instead of stale rotated cookies.
+        let path = cookie_path(&config.id);
+        let seed_file = cookie_seed_path(&config.id);
+        let fp = seed_fingerprint(&session.cookies);
+        if std::fs::read_to_string(&seed_file).ok().as_deref() != Some(fp.as_str()) {
+            std::fs::remove_file(&path).ok();
+            let _ = crate::config::replace(&seed_file, fp.as_bytes());
+        }
+        let mut api = YtMusic::with_cookies(session.cookies)
+            .as_user(session.authuser)
+            .persist_cookies(path);
         if let Some(page_id) = &session.page_id {
             api = api.as_page(page_id);
         }
+        let api = Arc::new(api);
+        // Google invalidates unrotated YouTube sessions within ~1 hour; rotate on startup
+        // and every 10 minutes in the background (429 means it rotated <10m ago and is fine).
+        let rotator = Arc::downgrade(&api);
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                let Some(api) = rotator.upgrade() else {
+                    break;
+                };
+                if let Err(error) = api.rotate_cookies().await {
+                    let msg = format!("{error:#}");
+                    if !msg.contains("429") {
+                        eprintln!("ytmusic: cookie rotation failed: {msg}");
+                    }
+                }
+            }
+        });
         Ok(Self {
             id: config.id.clone(),
             name: config.name(),
-            api: Arc::new(api),
+            api,
             runtime,
             http: ureq::Agent::new_with_defaults(),
         })
@@ -306,13 +359,38 @@ impl Provider for YouTubeProvider {
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
-        let (artists, tracks, albums) = self.block(async {
-            tokio::try_join!(
-                self.api.search_artists_with(query, false),
-                self.api.search_songs_with(query, false),
-                self.api.search_albums_with(query, false)
-            )
+        let (artists, tracks, albums, videos) = self.block(async {
+            let video_fut = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.api.search_videos_with(query, false),
+            );
+            let (core, videos) = tokio::join!(
+                async {
+                    tokio::try_join!(
+                        self.api.search_artists_with(query, false),
+                        self.api.search_songs_with(query, false),
+                        self.api.search_albums_with(query, false)
+                    )
+                },
+                video_fut
+            );
+            let (artists, tracks, albums) = core?;
+            let videos = videos.ok().and_then(Result::ok).unwrap_or_default();
+            Ok((artists, tracks, albums, videos))
         })?;
+        let song_ids: std::collections::HashSet<&str> = tracks
+            .iter()
+            .filter_map(|t| t.video_id.as_deref())
+            .collect();
+        let videos = videos
+            .into_iter()
+            .filter(|v| {
+                v.video_id
+                    .as_deref()
+                    .is_some_and(|id| !song_ids.contains(id))
+            })
+            .map(|video| self.yt_track(video))
+            .collect();
         Ok(SearchResults {
             artists: artists
                 .into_iter()
@@ -332,6 +410,7 @@ impl Provider for YouTubeProvider {
                 .into_iter()
                 .map(|track| self.yt_track(track))
                 .collect(),
+            videos,
         })
     }
 
@@ -345,6 +424,7 @@ impl Provider for YouTubeProvider {
             artists: Vec::new(),
             albums: Vec::new(),
             tracks,
+            videos: Vec::new(),
         })
     }
 
@@ -534,12 +614,12 @@ impl Provider for YouTubeProvider {
         Ok((playlist, tracks))
     }
 
-    fn create_playlist(&self, name: &str, songs: &[TrackId]) -> Result<()> {
+    fn create_playlist(&self, name: &str, songs: &[TrackId]) -> Result<PlaylistId> {
         let id = self.block(self.api.create_playlist(name))?;
         for song in songs {
             self.block(self.api.add_playlist_track(&id, &song.id))?;
         }
-        Ok(())
+        Ok(PlaylistId::new(self.id.clone(), id))
     }
 
     fn remove_playlist_entry(&self, id: &PlaylistId, row: &crate::provider::PlaylistRemoval) -> Result<()> {
@@ -570,6 +650,11 @@ impl Provider for YouTubeProvider {
     fn delete_playlist(&self, id: &PlaylistId) -> Result<()> {
         self.block(self.api.delete_playlist(&id.id))
     }
+
+    fn before_removal(&self) {
+        forget(&self.id);
+    }
+
     fn rates_albums(&self) -> bool {
         false
     }

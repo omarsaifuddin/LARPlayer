@@ -7,8 +7,9 @@
 
 use crate::config::{SourceConfig, replace};
 use crate::provider::{
-    Album, AlbumId, AlbumList, Artist, ArtistId, Credit, AudioStream, CoverKey, Genre, GenreId, ItemRef,
-    LibraryShape, Provider, SearchResults, SourceId, SourceKind, Track, TrackId,
+    Album, AlbumId, AlbumList, Artist, ArtistId, AudioStream, CoverKey, Credit, Genre, GenreId,
+    ItemRef, LibraryShape, Playlist, PlaylistId, PlaylistRemoval, Provider, SearchResults,
+    SourceId, SourceKind, Track, TrackId,
 };
 use anyhow::{Context, Result, bail};
 use lofty::prelude::*;
@@ -46,12 +47,25 @@ struct Plays {
     count: u32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct LocalPlaylist {
+    id: String,
+    name: String,
+    /// Relative paths into the library folder (`FileEntry.path`), allowing duplicates.
+    tracks: Vec<String>,
+    #[serde(default)]
+    created_at: u64,
+    #[serde(default)]
+    updated_at: u64,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct PlaybackState {
     starred: HashMap<String, String>,
     ratings: HashMap<String, u8>,
     plays: HashMap<String, Plays>,
+    playlists: Vec<LocalPlaylist>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -63,6 +77,7 @@ struct Index {
     ratings: HashMap<String, u8>,
     /// Album id → play history.
     plays: HashMap<String, Plays>,
+    playlists: Vec<LocalPlaylist>,
     /// Album id → its files' positions in `files`, in disc and track order.
     #[serde(skip)]
     by_album: HashMap<String, Vec<usize>>,
@@ -215,6 +230,75 @@ impl LocalProvider {
         anyhow::ensure!(!self.shared.removed.load(Ordering::Acquire), "Library was removed");
         save_state(&self.shared.index_path, index)
     }
+
+    fn resolve_playlist(&self, pl: &LocalPlaylist, index: &Index) -> (Playlist, Vec<Track>) {
+        let mut tracks = Vec::with_capacity(pl.tracks.len());
+        let mut duration = 0u32;
+        let mut cover = None;
+        for (raw_ix, path) in pl.tracks.iter().enumerate() {
+            let Ok(pos) = index.files.binary_search_by(|f| f.path.as_str().cmp(path.as_str())) else {
+                continue;
+            };
+            let mut track = self.track_of(&index.files[pos], index);
+            track.playlist_entry = Some(raw_ix.to_string());
+            duration = duration.saturating_add(track.duration);
+            if cover.is_none() {
+                cover = track.cover.clone();
+            }
+            tracks.push(track);
+        }
+        let playlist = Playlist {
+            id: PlaylistId::new(self.id.clone(), pl.id.clone()),
+            name: pl.name.clone(),
+            song_count: tracks.len() as u32,
+            duration,
+            cover,
+            editable: true,
+        };
+        (playlist, tracks)
+    }
+
+    /// Exports a local playlist as extended M3U8 with paths relative to the library root.
+    #[allow(dead_code)]
+    pub fn export_m3u8(&self, id: &PlaylistId) -> Result<String> {
+        let (_, tracks) = self.playlist(id)?;
+        let mut out = String::from("#EXTM3U\n");
+        for track in tracks {
+            out.push_str(&format!(
+                "#EXTINF:{},{} - {}\n{}\n",
+                track.duration, track.artist, track.title, track.id.id
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Imports an M3U/M3U8 playlist, matching entries against indexed files in this library.
+    #[allow(dead_code)]
+    pub fn import_m3u8(&self, name: &str, m3u8: &str) -> Result<PlaylistId> {
+        let root_norm = self.shared.root.to_string_lossy().replace('\\', "/");
+        let root_prefix = root_norm.trim_end_matches('/');
+        let songs: Vec<TrackId> = {
+            let index = self.shared.index.read().unwrap();
+            let mut matched = Vec::new();
+            for raw in m3u8.lines() {
+                let line = raw.trim().trim_start_matches('\u{feff}');
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let normalized = line.replace('\\', "/");
+                let rel = normalized
+                    .strip_prefix(root_prefix)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .unwrap_or(normalized.as_str())
+                    .trim_start_matches("./");
+                if index.files.binary_search_by(|f| f.path.as_str().cmp(rel)).is_ok() {
+                    matched.push(TrackId::new(self.id.clone(), rel));
+                }
+            }
+            matched
+        };
+        self.create_playlist(name, &songs)
+    }
 }
 
 impl Provider for LocalProvider {
@@ -342,7 +426,7 @@ impl Provider for LocalProvider {
             })
             .map(|f| self.track_of(f, &index))
             .collect();
-        Ok(SearchResults { artists, albums, tracks })
+        Ok(SearchResults { artists, albums, tracks, videos: Vec::new() })
     }
 
     fn starred(&self) -> Result<SearchResults> {
@@ -359,7 +443,7 @@ impl Provider for LocalProvider {
             .filter(|f| index.starred.contains_key(&f.path))
             .map(|f| self.track_of(f, &index))
             .collect();
-        Ok(SearchResults { artists: Vec::new(), albums, tracks })
+        Ok(SearchResults { artists: Vec::new(), albums, tracks, videos: Vec::new() })
     }
 
     fn set_rating(&self, album: &AlbumId, rating: u8) -> Result<()> {
@@ -463,6 +547,185 @@ impl Provider for LocalProvider {
             reopen: Some(reopen),
             live: false,
         })
+    }
+
+    fn has_playlists(&self) -> bool {
+        true
+    }
+
+    fn can_add_to_playlists(&self) -> bool {
+        true
+    }
+
+    fn playlists(&self) -> Result<Vec<Playlist>> {
+        let index = self.shared.index.read().unwrap();
+        Ok(index
+            .playlists
+            .iter()
+            .map(|pl| self.resolve_playlist(pl, &index).0)
+            .collect())
+    }
+
+    fn playlist(&self, id: &PlaylistId) -> Result<(Playlist, Vec<Track>)> {
+        anyhow::ensure!(id.source() == &self.id, "Playlist belongs to another source");
+        let index = self.shared.index.read().unwrap();
+        let pl = index
+            .playlists
+            .iter()
+            .find(|pl| pl.id == id.id)
+            .context("Playlist not found")?;
+        Ok(self.resolve_playlist(pl, &index))
+    }
+
+    fn create_playlist(&self, name: &str, songs: &[TrackId]) -> Result<PlaylistId> {
+        let name = name.trim();
+        anyhow::ensure!(!name.is_empty(), "Playlist name cannot be empty");
+        anyhow::ensure!(
+            songs.iter().all(|s| s.source() == &self.id),
+            "All tracks must belong to this local library"
+        );
+        let mut index = self.shared.index.write().unwrap();
+        let id = loop {
+            let candidate = format!("{:016x}", fastrand::u64(..));
+            if !index.playlists.iter().any(|pl| pl.id == candidate) {
+                break candidate;
+            }
+        };
+        let ts = now();
+        index.playlists.push(LocalPlaylist {
+            id: id.clone(),
+            name: name.to_owned(),
+            tracks: songs.iter().map(|s| s.id.clone()).collect(),
+            created_at: ts,
+            updated_at: ts,
+        });
+        if let Err(error) = self.save(&index) {
+            index.playlists.pop();
+            return Err(error);
+        }
+        Ok(PlaylistId::new(self.id.clone(), id))
+    }
+
+    fn update_playlist(
+        &self,
+        id: &PlaylistId,
+        name: Option<&str>,
+        add: &[TrackId],
+    ) -> Result<()> {
+        anyhow::ensure!(id.source() == &self.id, "Playlist belongs to another source");
+        anyhow::ensure!(
+            add.iter().all(|s| s.source() == &self.id),
+            "All tracks must belong to this local library"
+        );
+        let mut index = self.shared.index.write().unwrap();
+        let pos = index
+            .playlists
+            .iter()
+            .position(|pl| pl.id == id.id)
+            .context("Playlist not found")?;
+        let previous = index.playlists[pos].clone();
+        if let Some(new_name) = name {
+            let trimmed = new_name.trim();
+            anyhow::ensure!(!trimmed.is_empty(), "Playlist name cannot be empty");
+            index.playlists[pos].name = trimmed.to_owned();
+        }
+        index.playlists[pos]
+            .tracks
+            .extend(add.iter().map(|s| s.id.clone()));
+        index.playlists[pos].updated_at = now();
+        if let Err(error) = self.save(&index) {
+            index.playlists[pos] = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn remove_playlist_entry(&self, id: &PlaylistId, row: &PlaylistRemoval) -> Result<()> {
+        anyhow::ensure!(id.source() == &self.id, "Playlist belongs to another source");
+        let mut index = self.shared.index.write().unwrap();
+        let pos = index
+            .playlists
+            .iter()
+            .position(|pl| pl.id == id.id)
+            .context("Playlist not found")?;
+        let (_, latest) = self.resolve_playlist(&index.playlists[pos], &index);
+        anyhow::ensure!(
+            row.matches(&latest),
+            "Playlist changed. Reopen it before removing a track."
+        );
+        let raw_ix = row
+            .entry
+            .as_deref()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&ix| {
+                index.playlists[pos]
+                    .tracks
+                    .get(ix)
+                    .map(String::as_str)
+                    == Some(row.tracks[row.index].as_str())
+            })
+            .context("Playlist entry no longer matches. Reopen the playlist.")?;
+        let previous = index.playlists[pos].clone();
+        index.playlists[pos].tracks.remove(raw_ix);
+        index.playlists[pos].updated_at = now();
+        if let Err(error) = self.save(&index) {
+            index.playlists[pos] = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn reorder_playlist(&self, id: &PlaylistId, from: usize, to: usize) -> Result<()> {
+        anyhow::ensure!(id.source() == &self.id, "Playlist belongs to another source");
+        let mut index = self.shared.index.write().unwrap();
+        let pos = index
+            .playlists
+            .iter()
+            .position(|pl| pl.id == id.id)
+            .context("Playlist not found")?;
+        let (_, latest) = self.resolve_playlist(&index.playlists[pos], &index);
+        anyhow::ensure!(
+            from < latest.len() && to < latest.len(),
+            "Playlist reorder index out of bounds"
+        );
+        if from == to {
+            return Ok(());
+        }
+        let raw_from = latest[from]
+            .playlist_entry
+            .as_deref()
+            .and_then(|s| s.parse::<usize>().ok())
+            .context("Missing playlist entry index")?;
+        let raw_to = latest[to]
+            .playlist_entry
+            .as_deref()
+            .and_then(|s| s.parse::<usize>().ok())
+            .context("Missing playlist entry index")?;
+        let previous = index.playlists[pos].clone();
+        let item = index.playlists[pos].tracks.remove(raw_from);
+        index.playlists[pos].tracks.insert(raw_to, item);
+        index.playlists[pos].updated_at = now();
+        if let Err(error) = self.save(&index) {
+            index.playlists[pos] = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn delete_playlist(&self, id: &PlaylistId) -> Result<()> {
+        anyhow::ensure!(id.source() == &self.id, "Playlist belongs to another source");
+        let mut index = self.shared.index.write().unwrap();
+        let pos = index
+            .playlists
+            .iter()
+            .position(|pl| pl.id == id.id)
+            .context("Playlist not found")?;
+        let removed = index.playlists.remove(pos);
+        if let Err(error) = self.save(&index) {
+            index.playlists.insert(pos, removed);
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn before_removal(&self) {
@@ -658,12 +921,14 @@ fn load(path: &Path, root: &Path) -> Result<Index> {
         index.starred = legacy.starred;
         index.ratings = legacy.ratings;
         index.plays = legacy.plays;
+        index.playlists = legacy.playlists;
         index.files = legacy.files;
     } else {
         let state = recover_state(&state_path)?;
         index.starred = state.starred;
         index.ratings = state.ratings;
         index.plays = state.plays;
+        index.playlists = state.playlists;
     }
 
     if path.try_exists()? {
@@ -719,6 +984,7 @@ fn save_state(path: &Path, index: &Index) -> Result<()> {
         starred: index.starred.clone(),
         ratings: index.ratings.clone(),
         plays: index.plays.clone(),
+        playlists: index.playlists.clone(),
     };
     replace(&state_path, &serde_json::to_vec(&state)?)
 }
@@ -1012,6 +1278,7 @@ mod tests {
             starred: HashMap::from([("album".into(), "yesterday".into())]),
             ratings: HashMap::from([("album".into(), 5)]),
             plays: HashMap::from([("album".into(), Plays { last: 42, count: 7 })]),
+            ..Default::default()
         };
         std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
 
@@ -1037,6 +1304,7 @@ mod tests {
             starred: HashMap::from([("track".into(), "now".into())]),
             ratings: HashMap::new(),
             plays: HashMap::new(),
+            ..Default::default()
         };
         std::fs::write(&path, b"{").unwrap();
         std::fs::write(&backup, serde_json::to_vec(&expected).unwrap()).unwrap();
@@ -1137,6 +1405,112 @@ mod tests {
         forget(&config.id);
         assert!(provider.set_rating(&album.id, 5).is_err());
         assert!(recover_state(&index.with_extension("state.json")).unwrap().starred.is_empty());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn playlists_crud_reorder_rescan_and_m3u8_round_trip() {
+        let suffix = format!("{}-{}", std::process::id(), fastrand::u64(..));
+        let root = std::env::temp_dir().join(format!("larplayer-local-pl-{suffix}"));
+        std::fs::remove_dir_all(&root).ok();
+        song(&root, "Album/01.flac", tagged("Album", "Artist", 1));
+        song(&root, "Album/02.flac", tagged("Album", "Artist", 2));
+        song(&root, "Album/03.flac", tagged("Album", "Artist", 3));
+
+        let mut config = SourceConfig::new(SourceKind::Local, "", "", false);
+        config.server = root.display().to_string();
+        config.id = SourceId::new(format!("local-pl-test-{suffix}"));
+        forget(&config.id);
+        let provider = LocalProvider::new(&config).unwrap();
+
+        assert!(provider.has_playlists());
+        assert!(provider.can_add_to_playlists());
+        assert!(provider.playlists().unwrap().is_empty());
+
+        let albums = provider.albums(AlbumList::All).unwrap();
+        let (_, tracks) = provider.album(&albums[0].id).unwrap();
+        assert_eq!(tracks.len(), 3);
+
+        // Create with a duplicate occurrence and reject empty name or foreign source.
+        assert!(provider.create_playlist("   ", &[]).is_err());
+        let foreign = TrackId::new(SourceId::new("other-source"), "Album/01.flac");
+        assert!(provider.create_playlist("Bad", &[foreign]).is_err());
+
+        let pl_id = provider
+            .create_playlist("Mix", &[tracks[0].id.clone(), tracks[1].id.clone(), tracks[0].id.clone()])
+            .unwrap();
+        let list = provider.playlists().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, pl_id);
+        assert_eq!(list[0].name, "Mix");
+        assert_eq!(list[0].song_count, 3);
+        assert!(list[0].editable);
+
+        // Rename and append track 3.
+        provider.update_playlist(&pl_id, Some("Night Mix"), &[tracks[2].id.clone()]).unwrap();
+        let (pl, pl_tracks) = provider.playlist(&pl_id).unwrap();
+        assert_eq!(pl.name, "Night Mix");
+        assert_eq!(
+            pl_tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["Album/01.flac", "Album/02.flac", "Album/01.flac", "Album/03.flac"]
+        );
+
+        // Remove the second occurrence of track 1 (index 2), leaving index 0 intact.
+        let stale = PlaylistRemoval::new(&pl_id, &pl_tracks, 0).unwrap();
+        let removal = PlaylistRemoval::new(&pl_id, &pl_tracks, 2).unwrap();
+        provider.remove_playlist_entry(&pl_id, &removal).unwrap();
+        // Stale snapshot must be rejected now that the list changed.
+        assert!(provider.remove_playlist_entry(&pl_id, &stale).is_err());
+
+        // Reorder: move index 2 (03.flac) to index 0.
+        provider.reorder_playlist(&pl_id, 2, 0).unwrap();
+        let (_, reordered) = provider.playlist(&pl_id).unwrap();
+        assert_eq!(
+            reordered.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["Album/03.flac", "Album/01.flac", "Album/02.flac"]
+        );
+
+        // Export M3U8 and import back (including absolute path + Windows backslash + missing file).
+        let m3u8 = provider.export_m3u8(&pl_id).unwrap();
+        assert!(m3u8.starts_with("#EXTM3U\n"));
+        assert!(m3u8.contains("Album/03.flac"));
+        let mixed_m3u8 = format!(
+            "\u{feff}#EXTM3U\n#EXTINF:0,A - B\n{}\nAlbum\\01.flac\nmissing/track.flac\n",
+            root.join("Album/02.flac").display()
+        );
+        let imported_id = provider.import_m3u8("Imported", &mixed_m3u8).unwrap();
+        let (_, imported_tracks) = provider.playlist(&imported_id).unwrap();
+        assert_eq!(
+            imported_tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["Album/02.flac", "Album/01.flac"]
+        );
+
+        // Delete 03.flac from disk and rescan: playlist survives and removing a later row still works.
+        std::fs::remove_file(root.join("Album/03.flac")).unwrap();
+        provider.start_scan().unwrap();
+        while provider.scanning().unwrap() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let reloaded = LocalProvider::new(&config).unwrap();
+        let (_, after_scan) = reloaded.playlist(&pl_id).unwrap();
+        assert_eq!(
+            after_scan.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["Album/01.flac", "Album/02.flac"]
+        );
+        let remove_second = PlaylistRemoval::new(&pl_id, &after_scan, 1).unwrap();
+        reloaded.remove_playlist_entry(&pl_id, &remove_second).unwrap();
+        let (_, after_remove) = reloaded.playlist(&pl_id).unwrap();
+        assert_eq!(
+            after_remove.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["Album/01.flac"]
+        );
+
+        // Delete playlist and verify cleanup on forget.
+        reloaded.delete_playlist(&pl_id).unwrap();
+        assert_eq!(reloaded.playlists().unwrap().len(), 1);
+        reloaded.before_removal();
+        assert!(reloaded.create_playlist("After Removal", &[]).is_err());
+        forget(&config.id);
         std::fs::remove_dir_all(root).ok();
     }
 }
