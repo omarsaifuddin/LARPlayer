@@ -46,6 +46,142 @@ float4 pixel(V v) : SV_Target {
 }
 "#;
 
+const MAX_INSTANCED_BUBBLES: usize = 64;
+
+const BUBBLE_SHADER: &str = r#"
+cbuffer BubbleParams : register(b0) {
+    float4 viewport;   // w, h, scale, fade_t
+    float4 style;      // dim, pad_px, shadow_spread_px, shadow_off_y_px
+    float4 bubbles[64]; // cx_px, cy_px, r_px, z_radius_px
+};
+Texture2D wallTex : register(t0);
+Texture2D prevTex : register(t1);
+SamplerState linearSampler : register(s0);
+
+struct V {
+    float4 pos : SV_Position;
+    float2 local_px : TEXCOORD0;
+    float2 screen_uv : TEXCOORD1;
+    nointerpolation float2 radii : TEXCOORD2; // r_px, z_radius_px
+};
+
+V bubble_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    float4 b = bubbles[iid];
+    float half_total = b.z + style.y;
+    float2 corner = float2((vid & 1) ? 1.0 : -1.0, (vid & 2) ? 1.0 : -1.0);
+    float2 local_px = corner * half_total;
+    float2 screen_px = b.xy + local_px;
+    V o;
+    o.pos = float4(
+        screen_px.x / viewport.x * 2.0 - 1.0,
+        1.0 - screen_px.y / viewport.y * 2.0,
+        0.0,
+        1.0
+    );
+    o.local_px = local_px;
+    o.screen_uv = screen_px / viewport.xy;
+    o.radii = b.zw;
+    return o;
+}
+
+float3 sample_bg(float2 uv) {
+    float3 cur = wallTex.Sample(linearSampler, uv).rgb;
+    if (viewport.w < 1.0) {
+        float3 prev = prevTex.Sample(linearSampler, uv).rgb;
+        return lerp(prev, cur, viewport.w);
+    }
+    return cur;
+}
+
+float3 hsl2rgb(float h, float s, float l) {
+    float3 rgb = saturate(abs(fmod(h * 6.0 + float3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0);
+    return l + s * (rgb - 0.5) * (1.0 - abs(2.0 * l - 1.0));
+}
+
+float4 bubble_ps(V v) : SV_Target {
+    float r = v.radii.x;
+    float zR = v.radii.y;
+    float dist = length(v.local_px);
+    float sdf = dist - r;
+
+    // Drop shadow outside the bubble rim.
+    if (sdf > 0.0) {
+        float sdfShadow = length(v.local_px - float2(0.0, style.w)) - r;
+        float d = max(sdfShadow - 1.0, 0.0);
+        float spread = max(style.z, 1.0);
+        float outerShadow = exp(-d * d / (spread * spread)) * 0.65;
+        float contactShadow = exp(-d * 0.08 / max(spread * 0.04, 0.01)) * 0.35;
+        float shadow = (outerShadow + contactShadow) * 0.30;
+        return float4(0.0, 0.0, 0.0, shadow);
+    }
+
+    float mask = 1.0 - smoothstep(-1.5, 0.5, sdf);
+    float inside = -sdf;
+    float edge = smoothstep(r * 0.35, 0.0, inside);
+    float2 radial = v.local_px / max(dist, 0.001);
+    float depth = smoothstep(0.0, zR, inside);
+
+    // Exact analytical bevel gradient for a circular disc (bevelMode == 2).
+    float dh = (inside > 0.0 && inside < zR)
+        ? (zR - inside) / sqrt(max(inside * (2.0 * zR - inside), 1.0))
+        : 0.0;
+    float2 hGrad = -radial * dh;
+    float3 N = normalize(float3(-hGrad, 1.0));
+
+    // Inward rim refraction + subtle chromatic aberration (3 texture taps).
+    float2 pxToUV = 1.0 / viewport.xy;
+    float2 refr = -radial * (1.3 * zR) * (1.0 - depth) * pxToUV;
+    float caS = 0.04 * 18.0 * (edge * 0.7 + 0.3) * 2.0;
+    float2 caD = float2(N.x, -N.y) * caS * pxToUV;
+    float2 base = v.screen_uv + refr;
+
+    float3 col = float3(
+        sample_bg(base + caD).r,
+        sample_bg(base).g,
+        sample_bg(base - caD).b
+    );
+    col *= 1.0 + 0.06 * depth;
+
+    float fres = pow(1.0 - abs(N.z), 4.0);
+    float innerStroke = smoothstep(-2.5, -1.5, sdf) * (1.0 - smoothstep(-1.0, 0.0, sdf));
+    float topBias = 0.5 + 0.5 * (-v.local_px.y / max(r, 1.0));
+    innerStroke *= (0.4 + 0.6 * topBias);
+    float rim = edge * 0.05 * 0.22;
+    float innerGlow = smoothstep(5.0, 0.0, inside) * 0.05 * 0.15;
+    float envRefl = (N.y * 0.5 + 0.5) * fres * 0.08;
+
+    float3 fin = col + rim + innerGlow + innerStroke * 0.05 * 0.55 + envRefl;
+    fin = lerp(fin, float3(1.0, 1.0, 1.0), fres * 0.2);
+
+    // Fused iridescent soap film over the glass disc.
+    float dNorm = dist / max(r, 1.0);
+    float filmEdge = saturate((1.0 - dNorm) * r + 0.5);
+    float glow = 0.03 + pow(smoothstep(0.5, 0.98, dNorm), 1.5) * 0.42;
+    float lineW = max(2.4 / max(r, 1.0), 0.025);
+    float rimLine = saturate(1.0 - abs(dNorm - (1.0 - lineW)) / lineW) * 0.95;
+    float filmBase = glow + rimLine * (1.0 - glow);
+    float filmA = filmBase * filmEdge;
+    float hue = frac(atan2(v.local_px.y, v.local_px.x) / 6.2831853 + dNorm * 1.3 + 0.1);
+    float3 tinted = hsl2rgb(hue, 0.75, 0.68);
+    float lift = rimLine / max(filmBase, 1e-3) * 0.45;
+    float3 filmCol = (tinted + (1.0 - tinted) * lift) * style.x;
+
+    // Premultiplied output: soap film over glass disc.
+    float3 glassPre = fin * mask;
+    float3 outRgb = filmCol * filmA + glassPre * (1.0 - filmA);
+    float outA = filmA + mask * (1.0 - filmA);
+    return float4(outRgb, outA);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BubbleCBuffer {
+    viewport: [f32; 4],
+    style: [f32; 4],
+    bubbles: [[f32; 4]; MAX_INSTANCED_BUBBLES],
+}
+
 /// What a quad shows.
 pub enum Tex<'a> {
     /// A texture on GPUI's device, with a clear texel round its picture (a glass canvas).
@@ -87,10 +223,14 @@ pub struct Layers {
     pub size: (u32, u32),
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
+    bubble_vs: ID3D11VertexShader,
+    bubble_ps: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
+    premul_blend: ID3D11BlendState,
     raster: ID3D11RasterizerState,
     constants: ID3D11Buffer,
+    bubble_constants: ID3D11Buffer,
     pictures: HashMap<u64, (usize, ID3D11ShaderResourceView, (u32, u32))>,
     films: HashMap<(u32, u32), (ID3D11ShaderResourceView, (u32, u32))>,
     soap: Option<films::Films>,
@@ -136,6 +276,23 @@ impl Layers {
             device.CreateVertexShader(&d3d::compile(SHADER, "vertex", "vs_5_0")?, None, Some(&mut vs))?;
             let mut ps = None;
             device.CreatePixelShader(&d3d::compile(SHADER, "pixel", "ps_5_0")?, None, Some(&mut ps))?;
+            let mut bubble_vs = None;
+            device.CreateVertexShader(&d3d::compile(BUBBLE_SHADER, "bubble_vs", "vs_5_0")?, None, Some(&mut bubble_vs))?;
+            let mut bubble_ps = None;
+            device.CreatePixelShader(&d3d::compile(BUBBLE_SHADER, "bubble_ps", "ps_5_0")?, None, Some(&mut bubble_ps))?;
+            let mut premul_desc = D3D11_BLEND_DESC::default();
+            premul_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            let mut premul_blend = None;
+            device.CreateBlendState(&premul_desc, Some(&mut premul_blend))?;
             let mut sampler = None;
             device.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
@@ -170,6 +327,18 @@ impl Layers {
                 None,
                 Some(&mut constants),
             )?;
+            let mut bubble_constants = None;
+            device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: std::mem::size_of::<BubbleCBuffer>() as u32,
+                    Usage: D3D11_USAGE_DYNAMIC,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut bubble_constants),
+            )?;
             Ok(Self {
                 hwnd,
                 generation,
@@ -179,10 +348,14 @@ impl Layers {
                 size,
                 vs: vs.context("no vertex shader")?,
                 ps: ps.context("no pixel shader")?,
+                bubble_vs: bubble_vs.context("no bubble vertex shader")?,
+                bubble_ps: bubble_ps.context("no bubble pixel shader")?,
                 sampler: sampler.context("no sampler")?,
                 blend: d3d::blend(&device, D3D11_BLEND_ONE)?,
+                premul_blend: premul_blend.context("no premul blend")?,
                 raster: raster.context("no rasterizer")?,
                 constants: constants.context("no constants")?,
+                bubble_constants: bubble_constants.context("no bubble constants")?,
                 state: state.context("no context state")?,
                 timing: d3d::Timing::enabled(&device, "aero layer"),
                 device,
@@ -240,6 +413,103 @@ impl Layers {
     pub fn clear_soap(&mut self) {
         self.soap = None;
         self.wallpaper = None;
+    }
+
+    /// The underlay with glass bubbles: draws the wallpaper (and crossfade if active) and
+    /// all bubbles' refracted glass, drop shadows and soap films in a single instanced draw
+    /// call — no per-bubble offscreen render targets or context swaps.
+    pub fn present_glass_under(
+        &mut self,
+        wall: &std::sync::Arc<image::RgbaImage>,
+        fade: Option<&(std::sync::Arc<image::RgbaImage>, f32)>,
+        bubbles: &[crate::aero::Bubble],
+        scale: f32,
+    ) -> Result<()> {
+        let rtv = self.under.rtv.clone().context("no underlay view")?;
+        let (wall_srv, _) = self.picture(0, std::sync::Arc::as_ptr(wall) as usize, wall)?;
+        let prev_srv = match fade {
+            Some((prev, t)) if *t < 1. => {
+                Some((self.picture(1, std::sync::Arc::as_ptr(prev) as usize, prev)?.0, *t))
+            }
+            _ => None,
+        };
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let full_scissor = RECT { left: 0, top: 0, right: self.size.0 as i32, bottom: self.size.1 as i32 };
+        let c: &ID3D11DeviceContext = &self.context;
+        let _context = d3d::context::ContextGuard::enter(&self.context, &self.state);
+        // SAFETY: all resources belong to GPUI's device and the guard restores GPUI's state.
+        unsafe {
+            let timed = self.timing.as_mut().map(|t| t.begin(c));
+            c.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0., TopLeftY: 0., Width: w, Height: h, MinDepth: 0., MaxDepth: 1. }]));
+            c.RSSetState(&self.raster);
+            c.RSSetScissorRects(Some(&[full_scissor]));
+            c.IASetInputLayout(None);
+            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+
+            // 1. Wallpaper (opaque overwrite, plus crossfade if fading).
+            c.VSSetShader(&self.vs, None);
+            c.PSSetShader(&self.ps, None);
+            c.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            c.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            let draw_wall = |srv: &ID3D11ShaderResourceView, opacity: f32, blend: Option<&ID3D11BlendState>| -> Result<()> {
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                c.Map(&self.constants, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+                let data: [f32; 16] = [-1., 1., 1., -1., 0., 0., 1., 1., opacity, 0., 0., 0., 0., 0., 0., 0.];
+                std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData as *mut f32, 16);
+                c.Unmap(&self.constants, 0);
+                c.OMSetBlendState(blend, Some(&[0.; 4]), 0xffff_ffff);
+                c.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                c.Draw(4, 0);
+                Ok(())
+            };
+            if let Some((ref prev, t)) = prev_srv {
+                draw_wall(prev, 1., None)?;
+                draw_wall(&wall_srv, t, Some(&self.blend))?;
+            } else {
+                draw_wall(&wall_srv, 1., None)?;
+            }
+
+            // 2. All bubbles in one instanced draw call (refracted glass + shadow + soap film).
+            let count = bubbles.len().min(MAX_INSTANCED_BUBBLES);
+            if count > 0 {
+                let mut cbuf = BubbleCBuffer {
+                    viewport: [w, h, scale, prev_srv.as_ref().map_or(1., |(_, t)| *t)],
+                    style: [1., crate::liquid_glass::SHADOW_PAD * scale, 10. * scale, 1. * scale],
+                    bubbles: [[0.; 4]; MAX_INSTANCED_BUBBLES],
+                };
+                for (dst, b) in cbuf.bubbles.iter_mut().zip(bubbles.iter().take(count)) {
+                    let z_radius = 20.0_f32.min(b.r * 0.4) * scale;
+                    *dst = [b.x * scale, b.y * scale, b.r * scale, z_radius];
+                }
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                c.Map(&self.bubble_constants, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+                std::ptr::copy_nonoverlapping(&cbuf, mapped.pData.cast::<BubbleCBuffer>(), 1);
+                c.Unmap(&self.bubble_constants, 0);
+
+                c.OMSetBlendState(&self.premul_blend, Some(&[0.; 4]), 0xffff_ffff);
+                c.VSSetShader(&self.bubble_vs, None);
+                c.PSSetShader(&self.bubble_ps, None);
+                c.VSSetConstantBuffers(0, Some(&[Some(self.bubble_constants.clone())]));
+                c.PSSetConstantBuffers(0, Some(&[Some(self.bubble_constants.clone())]));
+                let srvs = [Some(wall_srv), prev_srv.map(|(s, _)| s)];
+                c.PSSetShaderResources(0, Some(&srvs));
+                c.DrawInstanced(4, count as u32, 0, 0);
+            }
+
+            c.PSSetShaderResources(0, Some(&[None, None]));
+            c.OMSetRenderTargets(None, None);
+            if let (Some(t), Some(i)) = (self.timing.as_mut(), timed) {
+                t.end(c, i, count + 1);
+            }
+            self.under.chain.Present(0, DXGI_PRESENT(0)).ok()?;
+        }
+        if !self.attached {
+            external::set_underlay(self.hwnd, Some(&self.under.chain))?;
+            self.attached = true;
+        }
+        Ok(())
     }
 
     /// The underlay: `clear` (straight RGBA) then `quads`, beneath GPUI's visual.
@@ -414,5 +684,19 @@ fn upload(device: &ID3D11Device, bgra: &image::RgbaImage) -> Result<ID3D11Shader
         let mut srv = None;
         device.CreateShaderResourceView(&texture.context("no texture")?, None, Some(&mut srv))?;
         srv.context("no view")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instanced_bubble_shaders_compile() {
+        for (entry, target) in [("bubble_vs", "vs_5_0"), ("bubble_ps", "ps_5_0")] {
+            let code = d3d::compile(BUBBLE_SHADER, entry, target)
+                .unwrap_or_else(|e| panic!("{entry} ({target}) failed: {e:#}"));
+            assert!(!code.is_empty());
+        }
     }
 }
