@@ -104,15 +104,8 @@ float4 bubble_ps(V v) : SV_Target {
     float dist = length(v.local_px);
     float sdf = dist - r;
 
-    // Drop shadow outside the bubble rim.
-    if (sdf > 0.0) {
-        float sdfShadow = length(v.local_px - float2(0.0, style.w)) - r;
-        float d = max(sdfShadow - 1.0, 0.0);
-        float spread = max(style.z, 1.0);
-        float outerShadow = exp(-d * d / (spread * spread)) * 0.65;
-        float contactShadow = exp(-d * 0.08 / max(spread * 0.04, 0.01)) * 0.35;
-        float shadow = (outerShadow + contactShadow) * 0.30;
-        return float4(0.0, 0.0, 0.0, shadow);
+    if (sdf > 0.5) {
+        discard;
     }
 
     float mask = 1.0 - smoothstep(-1.5, 0.5, sdf);

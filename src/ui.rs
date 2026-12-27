@@ -460,7 +460,9 @@ impl AeroParts {
                 COVERS.with_borrow(|covers| {
                     clips.extend(covers.iter().flat_map(ShownCover::clips).map(clip))
                 });
-                clips.extend(SETTINGS_PANE.get().map(clip));
+                BUBBLE_PANES.with_borrow(|panes| {
+                    clips.extend(panes.iter().copied().map(clip));
+                });
             }
             return layers.present_soap(&wall, &under, fade.is_some(), &bubbles, &clips, scale, MAIN_SMOKE);
         }
@@ -505,9 +507,11 @@ impl AeroParts {
                 over.push(Quad { circle, ..film(b, MAIN_SMOKE, clip(cover.shown)) });
             }
         }
-        if let Some(pane) = SETTINGS_PANE.get() {
-            over.extend(bubbles.iter().map(|b| film(b, MAIN_SMOKE, clip(pane))));
-        }
+        BUBBLE_PANES.with_borrow(|panes| {
+            for &pane in panes {
+                over.extend(bubbles.iter().map(|b| film(b, MAIN_SMOKE, clip(pane))));
+            }
+        });
         layers.present_over(&over, scale)?;
         drop(over);
         *self.cover_lenses.borrow_mut() = cover_lenses;
@@ -535,8 +539,18 @@ thread_local! {
     static COVERS: std::cell::RefCell<Vec<ShownCover>> = Default::default();
     /// Covers decoded for the bubbles' lenses (BGRA), by image id.
     static COVER_PIXELS: std::cell::RefCell<CoverPixels> = Default::default();
-    /// Where the settings pane was last painted under Aero, so the bubbles drift over it.
-    static SETTINGS_PANE: std::cell::Cell<Option<Bounds<Pixels>>> = Default::default();
+    /// Bounds of opaque Aero panes/buttons that bubbles should drift over.
+    static BUBBLE_PANES: std::cell::RefCell<Vec<Bounds<Pixels>>> = Default::default();
+}
+
+/// Marks an element's bounds so Aero bubbles drift over it.
+fn mark_bubble_pane() -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| BUBBLE_PANES.with_borrow_mut(|panes| panes.push(bounds)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// A cover as painted: what shows of it, all of it, and its image.
@@ -4711,13 +4725,16 @@ impl Main {
                         .pb_2()
                         .flex()
                         .justify_end()
-                        .child(button(
-                            "save-queue-bucket",
-                            "Save queue as bucket",
-                            cx.listener(move |this, _, _, cx| {
-                                this.start_naming(NamingFor::NewBucket(save_songs.clone()), cx)
-                            }),
-                        )),
+                        .child(
+                            button(
+                                "save-queue-bucket",
+                                "Save as playlist",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.start_naming(NamingFor::NewBucket(save_songs.clone()), cx)
+                                }),
+                            )
+                            .when(aero(), |d| d.child(mark_bubble_pane())),
+                        ),
                 )
                 .child(
                     uniform_list(
@@ -7443,14 +7460,7 @@ impl Main {
                     ))
                     .border_1()
                     .border_color(rgba(AERO_EDGE))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| SETTINGS_PANE.set(Some(bounds)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
+                    .child(mark_bubble_pane())
             })
             .child(
                 div()
@@ -11187,7 +11197,7 @@ impl Render for Main {
         }
         DEFAULT_FONT_ON.store(self.settings.font == DEFAULT_FONT, Ordering::Relaxed);
         COVERS.with_borrow_mut(Vec::clear);
-        SETTINGS_PANE.set(None);
+        BUBBLE_PANES.with_borrow_mut(Vec::clear);
         #[cfg(windows)]
         theme_icon(window, self.settings.theme);
         let (position, playing) = self.playback();
@@ -13167,21 +13177,22 @@ impl Render for Shell {
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
-                            let Some(pane) = SETTINGS_PANE.get() else {
-                                return;
-                            };
-                            window.with_content_mask(
-                                Some(gpui::ContentMask { bounds: pane }),
-                                |window| {
-                                    aero::paint_bubbles(
-                                        &over_pane.borrow(),
-                                        &[],
-                                        MAIN_SMOKE,
-                                        bounds.origin,
-                                        window,
-                                    )
-                                },
-                            );
+                            BUBBLE_PANES.with_borrow(|panes| {
+                                for &pane in panes {
+                                    window.with_content_mask(
+                                        Some(gpui::ContentMask { bounds: pane }),
+                                        |window| {
+                                            aero::paint_bubbles(
+                                                &over_pane.borrow(),
+                                                &[],
+                                                MAIN_SMOKE,
+                                                bounds.origin,
+                                                window,
+                                            )
+                                        },
+                                    );
+                                }
+                            });
                         },
                     )
                     .absolute()
@@ -13199,9 +13210,14 @@ impl Render for Shell {
                             move |_, _, window, _| {
                                 let mut films = films.borrow_mut();
                                 COVERS.with_borrow(|covers| {
-                                    films.set_clips(
-                                        covers.iter().flat_map(ShownCover::clips).chain(SETTINGS_PANE.get()),
-                                    );
+                                    BUBBLE_PANES.with_borrow(|panes| {
+                                        films.set_clips(
+                                            covers
+                                                .iter()
+                                                .flat_map(ShownCover::clips)
+                                                .chain(panes.iter().copied()),
+                                        );
+                                    });
                                 });
                                 films.update(&bubbles.borrow(), window.scale_factor(), MAIN_SMOKE);
                             },
