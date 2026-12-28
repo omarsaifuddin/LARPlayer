@@ -171,6 +171,24 @@ const KEYRING: &str = "LARPlayer";
 /// The app's old name, and its folder: what it kept under it moves over on first use.
 const OLD_NAME: &str = "candycane";
 
+/// Open the native store on first use and share it across all accounts.
+fn keyring_entry(service: &str, key: &str) -> keyring_core::Result<keyring_core::Entry> {
+    #[cfg(target_os = "macos")]
+    use apple_native_keyring_store::keychain::Store;
+    use keyring_core::api::CredentialStoreApi;
+    use std::sync::{Arc, LazyLock};
+    #[cfg(windows)]
+    use windows_native_keyring_store::Store;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    use zbus_secret_service_keyring_store::Store;
+
+    static STORE: LazyLock<keyring_core::Result<Arc<Store>>> = LazyLock::new(Store::new);
+    let store = STORE
+        .as_ref()
+        .map_err(|_| keyring_core::Error::NoDefaultStore)?;
+    store.build(service, key, None)
+}
+
 /// Windows Credential Manager takes 2560 bytes of UTF-16 an entry, less than a Tidal session or
 /// a set of YouTube cookies can need, so a longer secret is kept in pieces of this many units.
 #[cfg(any(not(target_os = "macos"), test))]
@@ -209,13 +227,13 @@ fn keyring_set(service: &str, key: &str, secret: &str) -> Result<()> {
         vec![secret]
     };
     let used = if cut.len() == 1 {
-        keyring::Entry::new(service, key)?.set_password(secret)?;
+        keyring_entry(service, key)?.set_password(secret)?;
         0
     } else {
         for (n, piece) in cut.iter().enumerate() {
-            keyring::Entry::new(service, &piece_key(key, n))?.set_password(piece)?;
+            keyring_entry(service, &piece_key(key, n))?.set_password(piece)?;
         }
-        keyring::Entry::new(service, key)?.set_password(&format!("{PIECES}{}", cut.len()))?;
+        keyring_entry(service, key)?.set_password(&format!("{PIECES}{}", cut.len()))?;
         cut.len()
     };
     forget_pieces(service, key, used);
@@ -224,7 +242,7 @@ fn keyring_set(service: &str, key: &str, secret: &str) -> Result<()> {
 
 #[cfg(not(target_os = "macos"))]
 fn keyring_read(service: &str, key: &str) -> Result<String> {
-    let head = keyring::Entry::new(service, key)?.get_password()?;
+    let head = keyring_entry(service, key)?.get_password()?;
     let Some(count) = head
         .strip_prefix(PIECES)
         .and_then(|n| n.parse::<usize>().ok())
@@ -232,7 +250,7 @@ fn keyring_read(service: &str, key: &str) -> Result<String> {
         return Ok(head);
     };
     (0..count)
-        .map(|n| Ok(keyring::Entry::new(service, &piece_key(key, n))?.get_password()?))
+        .map(|n| Ok(keyring_entry(service, &piece_key(key, n))?.get_password()?))
         .collect()
 }
 
@@ -241,7 +259,7 @@ fn keyring_read(service: &str, key: &str) -> Result<String> {
 fn forget_pieces(service: &str, key: &str, from: usize) {
     if cfg!(windows) {
         for n in from.. {
-            let gone = keyring::Entry::new(service, &piece_key(key, n))
+            let gone = keyring_entry(service, &piece_key(key, n))
                 .and_then(|entry| entry.delete_credential());
             if gone.is_err() {
                 break;
@@ -258,7 +276,7 @@ fn keyring_get(key: &str) -> Result<String> {
     }
     let secret = keyring_read(OLD_NAME, key)?;
     keyring_set(KEYRING, key, &secret)?;
-    keyring::Entry::new(OLD_NAME, key)?.delete_credential().ok();
+    keyring_entry(OLD_NAME, key)?.delete_credential().ok();
     Ok(secret)
 }
 
@@ -266,7 +284,7 @@ fn keyring_get(key: &str) -> Result<String> {
 #[cfg(not(target_os = "macos"))]
 fn keyring_forget(key: &str) {
     for service in [KEYRING, OLD_NAME] {
-        if let Ok(entry) = keyring::Entry::new(service, key) {
+        if let Ok(entry) = keyring_entry(service, key) {
             entry.delete_credential().ok();
         }
         forget_pieces(service, key, 0);
@@ -402,20 +420,20 @@ mod mac_vault {
     #[cfg(target_os = "macos")]
     impl Store for KeychainStore {
         fn read(&self, service: &str, key: &str) -> Result<Option<String>> {
-            match keyring::Entry::new(service, key)?.get_password() {
+            match keyring_entry(service, key)?.get_password() {
                 Ok(secret) => Ok(Some(secret)),
-                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(keyring_core::Error::NoEntry) => Ok(None),
                 Err(err) => Err(err.into()),
             }
         }
 
         fn write(&self, service: &str, key: &str, value: &str) -> Result<()> {
-            keyring::Entry::new(service, key)?.set_password(value)?;
+            keyring_entry(service, key)?.set_password(value)?;
             Ok(())
         }
 
         fn delete(&self, service: &str, key: &str) {
-            if let Ok(entry) = keyring::Entry::new(service, key) {
+            if let Ok(entry) = keyring_entry(service, key) {
                 entry.delete_credential().ok();
             }
         }
@@ -786,14 +804,14 @@ mod sources_config_tests {
     #[test]
     fn windows_keeps_a_long_secret_and_cleans_up_after_it() {
         let (service, key) = ("LARPlayer-test", format!("pieces-{}", std::process::id()));
-        let entry = |n| keyring::Entry::new(service, &piece_key(&key, n)).unwrap();
+        let entry = |n| keyring_entry(service, &piece_key(&key, n)).unwrap();
         let long = "x".repeat(5000);
         keyring_set(service, &key, &long).unwrap();
         let read = keyring_read(service, &key).unwrap();
         keyring_set(service, &key, "short").unwrap();
         let short = keyring_read(service, &key).unwrap();
         let left = entry(0).get_password();
-        keyring::Entry::new(service, &key)
+        keyring_entry(service, &key)
             .unwrap()
             .delete_credential()
             .unwrap();
