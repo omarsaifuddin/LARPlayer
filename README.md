@@ -12,8 +12,7 @@ behaviour follows [Lollypop](https://gitlab.gnome.org/World/lollypop) and [Sonor
 
 ## Themes that follow the music
 
-Ribbon picks up the red in the cover of *Graces of Heaven* by aran. With the black-and-white
-cover of *Disconnect* by Hollow Crown, both wave styles turn grey. On Windows, the minimize,
+LARPlayer takes its colours from the album that's playing, down to the glass icons and sliders. On Windows, the minimize,
 maximize and close buttons follow the theme too.
 
 | Ribbon (Modern) | Ribbon (Classic) |
@@ -40,8 +39,9 @@ do, and signs in to Spotify and Tidal with those apps' own client IDs.
 
 That being said:
 
-- **You need a subscription.** Playing music needs Spotify Premium or a paid Tidal plan, and
+- **You need a subscription for Tidal or Spotify.** Playing music needs Spotify Premium or a paid Tidal plan, and
   LARPlayer plays only what that plan includes.
+- LARPLayer has no functionality to circumvent, bypass or break encryption/DRM protections on copyrighted material and never will. 
 - **It can stop working at any time**, when a service changes something or blocks it.
 - **It may go against a service's terms**, and a service can act against an account over that.
   Read the terms and decide for yourself: you use LARPlayer at your own risk.
