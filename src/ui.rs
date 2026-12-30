@@ -2,7 +2,8 @@
 
 use crate::aero;
 use crate::config::{
-    self, AeroStyle, NowPlayingTab, Settings, SidebarMode, Theme, XrbColour, XrbLook,
+    self, AeroStyle, DefaultLook, DefaultTone, NowPlayingTab, Settings, SidebarMode, Theme,
+    XrbColour, XrbLook,
 };
 use crate::discord;
 use crate::icons::{self, Control, Glyph};
@@ -41,12 +42,20 @@ use std::time::{Duration, Instant};
 pub(crate) const BG: u32 = 0x121212;
 const SIDEBAR: u32 = 0x0a0a0a;
 const PANEL: u32 = 0x1c1c1c;
+const LIGHT_BG: u32 = 0xe6e6e8;
+const LIGHT_SIDEBAR: u32 = 0xdadadd;
+const LIGHT_PANEL: u32 = 0xf4f4f6;
+const LIGHT_TEXT: u32 = 0x18181b;
+const LIGHT_DIM: u32 = 0x5c5c66;
+const LIGHT_GLASS: u32 = 0x00000012;
+const LIGHT_GLASS_HOVER: u32 = 0x00000020;
 /// See-through fills for buttons and highlights, so they sit on any backdrop.
 pub(crate) const GLASS: u32 = 0xffffff14;
 const GLASS_HOVER: u32 = 0xffffff2a;
 /// The Aero theme is on: panels are glass and buttons glossy. Set as the main view
 /// renders, so the free helpers below can follow it.
 static AERO: AtomicBool = AtomicBool::new(false);
+static LIGHT: AtomicBool = AtomicBool::new(false);
 /// LARPlayer's own default font, built in: Libre Franklin (SIL Open Font License 1.1,
 /// assets/fonts/OFL.txt), a variable font from Thin to Black.
 pub const DEFAULT_FONT: &str = "Libre Franklin";
@@ -543,10 +552,15 @@ thread_local! {
     static BUBBLE_PANES: std::cell::RefCell<Vec<Bounds<Pixels>>> = Default::default();
 }
 
-/// Marks an element's bounds so Aero bubbles drift over it.
+/// Marks an element's bounds (clipped to its scroll/content mask) so Aero bubbles drift over it.
 fn mark_bubble_pane() -> impl IntoElement {
     canvas(
-        move |bounds, _, _| BUBBLE_PANES.with_borrow_mut(|panes| panes.push(bounds)),
+        move |bounds, window, _| {
+            let shown = window.content_mask().bounds.intersect(&bounds);
+            if shown.size.width > px(0.) && shown.size.height > px(0.) {
+                BUBBLE_PANES.with_borrow_mut(|panes| panes.push(shown));
+            }
+        },
         |_, _, _, _| {},
     )
     .absolute()
@@ -784,7 +798,7 @@ pub fn run() {
         let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
         let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // LARPlayer draws its own title strip (see `title_bar`), over the album colours.
+            // LARPlayer draws its own title strip (see `title_bar`), over the Default backdrop.
             titlebar: Some(TitlebarOptions {
                 title: Some("LARPlayer".into()),
                 appears_transparent: true,
@@ -1196,6 +1210,14 @@ struct YouTubeLogin {
     busy: bool,
 }
 
+/// Sign-in state for an Apple Music account via embedded WebView.
+struct AppleLogin {
+    seq: u64,
+    page: Option<webview::Page>,
+    error: Option<SharedString>,
+    busy: bool,
+}
+
 /// The tag editor for one album: edit by hand, or fill it in from a MusicBrainz release,
 /// then save into the files with lofty.
 struct Editor {
@@ -1249,6 +1271,7 @@ struct SettingsPane {
     on_font_button: bool,
     message: SharedString,
     /// Where the XRB sliders were drawn, to turn a click into a level.
+    default_slider: Rc<Cell<Bounds<Pixels>>>,
     xrb_sliders: [Rc<Cell<Bounds<Pixels>>>; 8],
     aero_sliders: [Rc<Cell<Bounds<Pixels>>>; 3],
 }
@@ -1765,6 +1788,8 @@ struct Main {
     spotify_login: Option<SpotifyLogin>,
     youtube_login: Option<YouTubeLogin>,
     youtube_login_seq: u64,
+    apple_login: Option<AppleLogin>,
+    apple_login_seq: u64,
     /// Spotify's own player, once a song has needed it, and the screen that sets it up.
     soloist: Option<soloist::Soloist>,
     soloist_setup: Option<soloist::SoloistSetup>,
@@ -2005,6 +2030,8 @@ impl Main {
             spotify_login: None,
             youtube_login: None,
             youtube_login_seq: 0,
+            apple_login: None,
+            apple_login_seq: 0,
             soloist: None,
             soloist_setup: None,
             remote: false,
@@ -2298,6 +2325,7 @@ impl Main {
             crate::spotify::cancel_login();
         }
         self.youtube_login = None;
+        self.apple_login = None;
     }
 
     /// Starts the Tidal device flow and waits for approval off the UI thread.
@@ -2536,18 +2564,22 @@ impl Main {
             page: None,
             cookies: None,
             channels: Vec::new(),
-            existing_source: Some(source_id),
+            existing_source: Some(source_id.clone()),
             active_channel: None,
             error: None,
             busy: true,
         });
         cx.notify();
+        let lookup_id = source_id;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
                     let secret = config.secret()?;
                     let session = crate::youtube::StoredSession::parse(&secret)?;
-                    let channels = match crate::youtube::discover_channels(&session.cookies) {
+                    let channels = match crate::youtube::discover_channels_for(
+                        Some(&lookup_id),
+                        &session.cookies,
+                    ) {
                         Ok(channels) => channels,
                         Err(_) if !session.channels.is_empty() => session.channels,
                         Err(error) => return Err(error),
@@ -2680,11 +2712,18 @@ impl Main {
                 return;
             }
         };
+        let is_new_login = existing.is_none();
         let verify_config = existing
             .as_ref()
             .and_then(|id| self.sources.config_for(id).cloned())
             .map(|c| c.with_label(channel.name.clone()))
-            .unwrap_or_else(|| channel.source_config());
+            .unwrap_or_else(|| {
+                let mut config = channel.source_config();
+                config.id =
+                    self.sources
+                        .unique_source_id(config.kind, &config.server, &config.user);
+                config
+            });
         login.busy = true;
         login.error = None;
         cx.notify();
@@ -2693,8 +2732,13 @@ impl Main {
                 let config = verify_config.clone();
                 let secret = secret.clone();
                 cx.background_spawn(async move {
-                    let provider = crate::youtube::YouTubeProvider::new(&config, &secret)?;
-                    provider.ping()
+                    let provider = if is_new_login {
+                        crate::youtube::YouTubeProvider::new_signed_in(&config, &secret)?
+                    } else {
+                        crate::youtube::YouTubeProvider::new(&config, &secret)?
+                    };
+                    provider.ping()?;
+                    anyhow::Ok(Arc::new(provider) as Arc<dyn crate::provider::Provider>)
                 })
                 .await
             };
@@ -2702,14 +2746,22 @@ impl Main {
                 let Some(login) = this.youtube_login.as_mut().filter(|l| l.seq == seq) else {
                     return;
                 };
-                if let Err(error) = verified {
-                    login.busy = false;
-                    login.error = Some(format!("{error:#}").into());
-                    cx.notify();
-                    return;
-                }
+                let provider = match verified {
+                    Ok(provider) => provider,
+                    Err(error) => {
+                        login.busy = false;
+                        login.error = Some(format!("{error:#}").into());
+                        cx.notify();
+                        return;
+                    }
+                };
                 if let Some(id) = existing {
-                    match this.sources.switch_youtube_channel(&id, channel.name, secret) {
+                    match this.sources.switch_youtube_channel_with(
+                        &id,
+                        channel.name,
+                        secret,
+                        provider,
+                    ) {
                         Ok(()) => {
                             this.youtube_login = None;
                             this.source_epoch += 1;
@@ -2733,7 +2785,10 @@ impl Main {
                         }
                     }
                 } else {
-                    match this.sources.accept_login(verify_config, secret) {
+                    match this
+                        .sources
+                        .accept_verified_login(verify_config, secret, provider)
+                    {
                         Ok(()) => {
                             this.youtube_login = None;
                             this.connected(cx);
@@ -2761,6 +2816,183 @@ impl Main {
             self.show_welcome(cx);
         }
         cx.notify();
+    }
+
+    fn start_apple_login(&mut self, cx: &mut Context<Self>) {
+        self.close_source_menu();
+        self.discard_login();
+        self.login = None;
+        self.welcome = false;
+        self.apple_login_seq += 1;
+        let seq = self.apple_login_seq;
+        self.apple_login = Some(AppleLogin {
+            seq,
+            page: None,
+            error: None,
+            busy: true,
+        });
+        match webview::Page::open(webview::Target {
+            url: crate::apple::LOGIN_URL.to_owned(),
+            landing: crate::apple::LANDING.to_owned(),
+            domain: crate::apple::COOKIE_DOMAIN.to_owned(),
+            proof: crate::apple::PROOF.iter().map(|s| (*s).to_owned()).collect(),
+            title: "Sign in to Apple Music".to_owned(),
+            agent: None,
+            script: None,
+            style: None,
+            shown: true,
+            sign_in: true,
+        }) {
+            Ok(page) => {
+                if let Some(login) = &mut self.apple_login {
+                    login.page = Some(page);
+                    login.busy = false;
+                }
+            }
+            Err(error) => {
+                if let Some(login) = &mut self.apple_login {
+                    login.error = Some(format!("Couldn't open sign-in: {error:#}").into());
+                    login.busy = false;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn poll_apple_login(&mut self, cx: &mut Context<Self>) {
+        let (seq, polled) = {
+            let Some(login) = &mut self.apple_login else {
+                return;
+            };
+            let Some(page) = &mut login.page else {
+                return;
+            };
+            (login.seq, page.poll())
+        };
+        match polled {
+            webview::Poll::Pending => {}
+            webview::Poll::Closed => {
+                if let Some(login) = &mut self.apple_login {
+                    login.page = None;
+                    login.error =
+                        Some("Sign-in window closed before Apple finished signing in.".into());
+                    cx.notify();
+                }
+            }
+            webview::Poll::Cookies(cookies) => {
+                let token = match crate::apple::extract_user_token(&cookies) {
+                    Ok(token) => token,
+                    Err(error) => {
+                        if let Some(login) = &mut self.apple_login {
+                            login.page = None;
+                            login.error = Some(format!("Sign-in failed: {error:#}").into());
+                            login.busy = false;
+                            cx.notify();
+                        }
+                        return;
+                    }
+                };
+                if let Some(login) = &mut self.apple_login {
+                    login.page = None;
+                    login.busy = true;
+                    login.error = None;
+                }
+                cx.notify();
+                let mut config = crate::config::SourceConfig::new(
+                    crate::provider::SourceKind::AppleMusic,
+                    crate::apple::SERVER,
+                    "Apple Music",
+                    false,
+                )
+                .with_label("Apple Music");
+                config.id =
+                    self.sources
+                        .unique_source_id(config.kind, &config.server, &config.user);
+                cx.spawn(async move |this, cx| {
+                    let verified = {
+                        let config = config.clone();
+                        let secret = token.clone();
+                        cx.background_spawn(async move {
+                            let provider = crate::apple::AppleMusicProvider::new(&config, &secret)?;
+                            provider.ping()?;
+                            anyhow::Ok(Arc::new(provider) as Arc<dyn crate::provider::Provider>)
+                        })
+                        .await
+                    };
+                    this.update(cx, |this, cx| {
+                        let Some(login) = this.apple_login.as_mut().filter(|l| l.seq == seq) else {
+                            return;
+                        };
+                        match verified {
+                            Ok(provider) => {
+                                match this.sources.accept_verified_login(config, token, provider) {
+                                    Ok(()) => {
+                                        this.apple_login = None;
+                                        this.connected(cx);
+                                    }
+                                    Err(error) => {
+                                        login.busy = false;
+                                        login.error = Some(format!("{error:#}").into());
+                                        cx.notify();
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                login.busy = false;
+                                login.error = Some(format!("{error:#}").into());
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn apple_login_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(login) = &self.apple_login else {
+            return div().into_any_element();
+        };
+        let status = if login.busy {
+            "Connecting to Apple Music…"
+        } else if login.page.is_some() {
+            "Finish signing in to Apple Music in the browser window."
+        } else {
+            "Apple Music sign-in"
+        };
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(400.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_6()
+                    .rounded_lg()
+                    .bg(panel())
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Apple Music"))
+                    .child(div().text_sm().text_color(dim()).child(status))
+                    .when_some(login.error.clone(), |d, err| {
+                        d.child(div().text_xs().text_color(self.accent).child(err))
+                    })
+                    .child(
+                        div()
+                            .id("apple-login-cancel")
+                            .text_xs()
+                            .text_color(dim())
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(text()))
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_youtube_login(cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn youtube_login_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3924,6 +4156,34 @@ impl Main {
         );
     }
 
+    fn move_in_playlist(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let Detail::Playlist(playlist, tracks, _) = &self.detail else { return };
+        if !playlist.editable || from == to || from >= tracks.len() || to >= tracks.len() {
+            return;
+        }
+        let id = playlist.id.clone();
+        if crate::buckets::is_bucket(&id) {
+            if let Err(e) = self
+                .buckets
+                .reorder(id.as_str(), from, to)
+                .and_then(|()| self.buckets.save())
+            {
+                self.status = format!("{e:#}").into();
+                cx.notify();
+                return;
+            }
+            self.status = "Reordered bucket".into();
+            self.refresh_open_bucket(id.as_str(), cx);
+            return;
+        }
+        self.change_playlists(
+            id.source().clone(),
+            move |c| c.reorder_playlist(&id, from, to),
+            "Reordered playlist".into(),
+            cx,
+        );
+    }
+
     fn remove_from_playlist(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Detail::Playlist(playlist, tracks, _) = &self.detail else { return };
         if !playlist.editable { return; }
@@ -4545,6 +4805,32 @@ impl Main {
     /// album's cover colours are known, it heads for neutral: never back to an old album.
     fn update_backdrop(&mut self) -> Scene {
         let now = Instant::now();
+        if self.settings.theme == Theme::Album {
+            let look = self.settings.default_look;
+            let override_scene = match look.tone {
+                DefaultTone::Dark => Some(palette::neutral(&self.backdrop.to)),
+                DefaultTone::Light => Some(palette::neutral_light(&self.backdrop.to)),
+                DefaultTone::Adaptive if !look.adaptive_colour => Some(palette::scene(
+                    gpui::Hsla {
+                        h: look.hue.clamp(0., 1.),
+                        s: 0.72,
+                        l: 0.52,
+                        a: 1.,
+                    },
+                    7,
+                )),
+                DefaultTone::Adaptive => None,
+            };
+            if let Some(target) = override_scene {
+                self.backdrop = Backdrop {
+                    from: target,
+                    to: target,
+                    since: now,
+                    aim: (None, true),
+                };
+                return target;
+            }
+        }
         let chosen = self.backdrop_cover();
         let key = chosen.as_ref().map(backdrop_key);
         // Keep the scene once its colours have loaded.
@@ -4732,8 +5018,7 @@ impl Main {
                                 cx.listener(move |this, _, _, cx| {
                                     this.start_naming(NamingFor::NewBucket(save_songs.clone()), cx)
                                 }),
-                            )
-                            .when(aero(), |d| d.child(mark_bubble_pane())),
+                            ),
                         ),
                 )
                 .child(
@@ -6283,6 +6568,7 @@ impl Main {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.poll_youtube_login(cx);
+        self.poll_apple_login(cx);
         self.drain_login_poll(cx);
         self.tick_soloist_setup(cx);
         self.tick_playback(cx);
@@ -6650,6 +6936,7 @@ impl Main {
             font_menu: false,
             on_font_button: false,
             message: SharedString::default(),
+            default_slider: Default::default(),
             xrb_sliders: Default::default(),
             aero_sliders: Default::default(),
         });
@@ -6850,7 +7137,7 @@ impl Main {
             .child(
                 div().flex().gap_2().children(
                     [
-                        (Theme::Album, "Album colours"),
+                        (Theme::Album, "Default"),
                         (Theme::Xrb, "Ribbon"),
                         (Theme::Aero, "Aero"),
                     ]
@@ -6869,7 +7156,16 @@ impl Main {
                         })
                     }),
                 ),
-            )
+            );
+        #[cfg(windows)]
+        let theme = theme.child(self.tick_box(
+            "themed-window-controls",
+            "Match window controls to theme",
+            self.settings.themed_window_controls,
+            |s| &mut s.themed_window_controls,
+            cx,
+        ));
+        let theme = theme
             .child(self.tick_box(
                 "pause-unfocused",
                 "Pause animations when the window isn't focused",
@@ -6884,6 +7180,50 @@ impl Main {
                 |s| &mut s.full_rate_unfocused,
                 cx,
             ))
+            .when(self.settings.theme == Theme::Album, |d| {
+                let look = self.settings.default_look;
+                d.child(div().mt_2().text_xs().text_color(dim()).child("Backdrop"))
+                    .child(div().flex().gap_2().children(
+                        [
+                            (DefaultTone::Adaptive, "Adaptive"),
+                            (DefaultTone::Dark, "Dark"),
+                            (DefaultTone::Light, "Light"),
+                        ]
+                        .map(|(tone, label)| {
+                            button(
+                                label,
+                                label,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.settings.default_look.tone = tone;
+                                    this.save_settings(cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .when(look.tone == tone, |d| {
+                                d.bg(glass_hover()).text_color(self.accent)
+                            })
+                        }),
+                    ))
+                    .when(look.tone == DefaultTone::Adaptive, |d| {
+                        d.child(self.tick_box(
+                            "default-adaptive-colour",
+                            "Colours from the album",
+                            look.adaptive_colour,
+                            |s| &mut s.default_look.adaptive_colour,
+                            cx,
+                        ))
+                        .child(self.look_slider(
+                            "default-hue",
+                            "Colour",
+                            look.hue,
+                            pane.default_slider.clone(),
+                            |s| &mut s.default_look.hue,
+                            DefaultLook::default().hue,
+                            !look.adaptive_colour,
+                            cx,
+                        ))
+                    })
+            })
             .when(self.settings.theme == Theme::Xrb, |d| {
                 let bounds = &pane.xrb_sliders;
                 d.child(self.look_slider(
@@ -7910,6 +8250,7 @@ impl Main {
                     SourceKind::Spotify => this.start_spotify_login(cx),
                     SourceKind::Tidal => this.start_tidal_login(cx),
                     SourceKind::YouTube => this.start_youtube_login(cx),
+                    SourceKind::AppleMusic => this.start_apple_login(cx),
                     SourceKind::Local => this.pick_local_folder(cx),
                 }))
         };
@@ -7964,6 +8305,12 @@ impl Main {
                         "YouTube Music",
                         None,
                         SourceKind::YouTube,
+                    ))
+                    .child(choice(
+                        "welcome-apple",
+                        "Apple Music",
+                        None,
+                        SourceKind::AppleMusic,
                     ))
                     .when(!self.status.is_empty(), |d| {
                         d.child(div().text_color(self.accent).child(self.status.clone()))
@@ -8327,6 +8674,8 @@ impl Main {
                             this.start_spotify_login(cx);
                         } else if kind == crate::provider::SourceKind::YouTube {
                             this.start_youtube_login(cx);
+                        } else if kind == crate::provider::SourceKind::AppleMusic {
+                            this.start_apple_login(cx);
                         } else if kind == crate::provider::SourceKind::Local {
                             this.pick_local_folder(cx);
                         } else {
@@ -9571,7 +9920,13 @@ impl Main {
                 self.cover(Some(&c3), half, cx),
             ];
             let tile = |image: Option<Arc<Image>>| {
-                let cell = div().size(px(half)).overflow_hidden().bg(glass());
+                let cell = div()
+                    .size(px(half))
+                    .overflow_hidden()
+                    .bg(glass())
+                    .when_some(image.clone().filter(|_| aero()), |d, image| {
+                        d.relative().child(mark_cover(image, false))
+                    });
                 match image {
                     Some(image) => cell.child(img(image).size_full().object_fit(ObjectFit::Cover)),
                     None => cell,
@@ -9596,7 +9951,12 @@ impl Main {
             .rounded(px(4.))
             .overflow_hidden()
             .bg(if aero() { rgba(0x14202cb3) } else { glass() })
-            .when(aero(), |d| d.border_1().border_color(rgba(AERO_EDGE)))
+            .when(aero(), |d| {
+                d.relative()
+                    .border_1()
+                    .border_color(rgba(AERO_EDGE))
+                    .child(mark_bubble_pane())
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -9898,10 +10258,12 @@ impl Main {
                                                 .flex_1()
                                                 .min_w(px(0.))
                                                 .when(aero(), |d| {
-                                                    d.rounded(px(4.))
+                                                    d.relative()
+                                                        .rounded(px(4.))
                                                         .bg(aero_tint(0.24, 0.10, 0.72))
                                                         .border_1()
                                                         .border_color(aero_tint(0.35, 0.80, 0.35))
+                                                        .child(mark_bubble_pane())
                                                 })
                                                 .when(!aero(), |d| {
                                                     d.rounded_md()
@@ -9924,6 +10286,7 @@ impl Main {
                                     d.child(
                                         div()
                                             .id("bucket-search-results")
+                                            .relative()
                                             .max_h(px(180.))
                                             .overflow_y_scroll()
                                             .rounded_md()
@@ -9934,6 +10297,7 @@ impl Main {
                                             } else {
                                                 glass_hover()
                                             })
+                                            .when(aero(), |d| d.child(mark_bubble_pane()))
                                             .p_1()
                                             .flex()
                                             .flex_col()
@@ -10151,7 +10515,17 @@ impl Main {
         let in_playlist = matches!(self.detail, Detail::Playlist(..));
         let in_bucket = matches!(&self.detail, Detail::Playlist(p, _, _) if crate::buckets::is_bucket(&p.id));
         let detail_seq = self.detail_seq;
+        let track_count = self.detail.songs().len();
         let own_playlist = matches!(&self.detail, Detail::Playlist(p, _, _) if p.editable) && !self.playlist_busy;
+        let can_reorder = own_playlist
+            && match &self.detail {
+                Detail::Playlist(p, _, _) if crate::buckets::is_bucket(&p.id) => true,
+                Detail::Playlist(p, _, _) => self
+                    .sources
+                    .provider(p.id.source())
+                    .is_some_and(|c| c.can_reorder_playlists()),
+                _ => false,
+            };
         let can_add = self.can_add_to_playlists();
         let playing = self.queue.current().map(|s| s.id.clone());
         let rows =
@@ -10264,6 +10638,44 @@ impl Main {
                                         this.open_playlist_menu(vec![song.clone()], e.position, cx)
                                     }),
                                 ),
+                        )
+                    })
+                    .when(can_reorder && track_count > 1, |d| {
+                        let can_up = ix > 0;
+                        let can_down = ix + 1 < track_count;
+                        d.child(
+                            div()
+                                .id(("move-up", ix))
+                                .px_1()
+                                .text_xs()
+                                .text_color(if can_up { dim() } else { rgba(0x88888855) })
+                                .when(can_up, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.text_color(self.accent))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.detail_seq == detail_seq {
+                                                this.move_in_playlist(ix, ix - 1, cx);
+                                            }
+                                        }))
+                                })
+                                .child("↑"),
+                        )
+                        .child(
+                            div()
+                                .id(("move-down", ix))
+                                .px_1()
+                                .text_xs()
+                                .text_color(if can_down { dim() } else { rgba(0x88888855) })
+                                .when(can_down, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.text_color(self.accent))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.detail_seq == detail_seq {
+                                                this.move_in_playlist(ix, ix + 1, cx);
+                                            }
+                                        }))
+                                })
+                                .child("↓"),
                         )
                     })
                     .when(own_playlist, |d| {
@@ -11190,7 +11602,11 @@ impl Render for Main {
                 overlay.borrow_mut().hide();
             }
         }
+        let is_light = self.settings.theme == Theme::Album
+            && self.settings.default_look.tone == DefaultTone::Light;
         AERO.store(self.settings.theme == Theme::Aero, Ordering::Relaxed);
+        LIGHT.store(is_light, Ordering::Relaxed);
+        icons::LIGHT_ICONS.store(is_light, Ordering::Relaxed);
         icons::FLAT_RIBBON.store(self.settings.xrb.flat_icons, Ordering::Relaxed);
         if aero() {
             icons::AERO_HUE.store((self.aero_hue() * 360.).round() as u16, Ordering::Relaxed);
@@ -11293,6 +11709,9 @@ impl Render for Main {
         }
         if self.youtube_login.is_some() {
             return root.child(self.youtube_login_view(cx));
+        }
+        if self.apple_login.is_some() {
+            return root.child(self.apple_login_view(cx));
         }
         // A refused song asks for Spotify's player there and then: a link alone is easy to miss.
         if let Some(source) = self.soloist_offer.clone()
@@ -11425,7 +11844,7 @@ struct Shell {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     liquid: Liquid,
     xrb_fade: XrbFade,
-    /// Whether the shared backdrop layer under GPUI's view is showing (the Album colours
+    /// Whether the shared backdrop layer under GPUI's view is showing (the Default
     /// or Aero theme on macOS).
     backdrop_external: bool,
     #[cfg(target_os = "macos")]
@@ -11460,8 +11879,11 @@ struct Shell {
     native_look: Option<XrbLook>,
     #[cfg(windows)]
     native_particles: Option<crate::particles::native::Layer>,
+    /// Whether the particle visualizer failed to initialize on Windows.
     #[cfg(windows)]
     particles_failed: bool,
+    #[cfg(windows)]
+    last_theme_tick: Instant,
     #[cfg(windows)]
     soloist_loopback: Option<(u32, crate::audio_tap::loopback::Loopback)>,
     /// The wave frame last drawn on the Metal layer: logical size, look and wave moment.
@@ -11809,7 +12231,7 @@ impl Shell {
             }
         })
         .detach();
-        // The Album colours backdrop on macOS has its own layer, so its drift ticks here
+        // The Default backdrop on macOS has its own layer, so its drift ticks here
         // without waking GPUI: the UI is only drawn when the UI itself changes. It runs at
         // the same pace while the window is visible but unfocused, and skips the work
         // (slowing its wakeups) while hidden. `backdrop_external` is set by the render
@@ -11884,6 +12306,8 @@ impl Shell {
             native_particles: None,
             #[cfg(windows)]
             particles_failed: false,
+            #[cfg(windows)]
+            last_theme_tick: Instant::now(),
             #[cfg(windows)]
             soloist_loopback: None,
             #[cfg(target_os = "macos")]
@@ -12162,10 +12586,46 @@ impl Shell {
         }
         let underlay_drives = self.backdrop_external;
         #[cfg(windows)]
-        if self.main.read(cx).visualizer_open() {
+        let particles_active = self.main.read(cx).visualizer_open();
+        #[cfg(windows)]
+        if particles_active {
             self.tick_particles(window, cx);
         }
         let main = self.main.read(cx);
+        #[cfg(windows)]
+        if particles_active {
+            let theme_due = match main.settings.theme {
+                Theme::Album => {
+                    if main.backdrop.since.elapsed() < Backdrop::BLEND {
+                        DEFAULT_FRAME
+                    } else {
+                        ALBUM_FRAME
+                    }
+                }
+                Theme::Xrb => {
+                    if main.settings.xrb.full_rate {
+                        Duration::ZERO
+                    } else {
+                        WAVE_FRAME
+                    }
+                }
+                Theme::Aero => {
+                    if main.settings.aero.full_rate {
+                        Duration::ZERO
+                    } else {
+                        BUBBLE_FRAME
+                    }
+                }
+            };
+            let now = Instant::now();
+            if theme_due > Duration::ZERO
+                && now.duration_since(self.last_theme_tick)
+                    < theme_due.saturating_sub(Duration::from_millis(2))
+            {
+                return;
+            }
+            self.last_theme_tick = now;
+        }
         if main.settings.theme == Theme::Aero {
             return self.tick_aero(window, cx);
         }
@@ -12384,11 +12844,14 @@ impl Shell {
         } else {
             (look.hue, 1.0)
         };
+        let light_mode = main.settings.theme == Theme::Album
+            && main.settings.default_look.tone == DefaultTone::Light;
         let tap = Some(&main.tap);
         let moving = !look.pause_unfocused || window.is_window_active();
         let uniforms = main.particles.borrow_mut().step(
             look,
             (hue, sat),
+            light_mode,
             tap,
             moving,
             logical,
@@ -12446,7 +12909,7 @@ impl Shell {
         .detach();
     }
 
-    /// Moves the Album colours backdrop layer on and says how long until its next step.
+    /// Moves the Default backdrop layer on and says how long until its next step.
     /// While the window is visible the drift keeps its full cadence, focused or not; when
     /// the window is hidden or covered the layer isn't redrawn and its timer backs off.
     #[cfg(target_os = "macos")]
@@ -12660,6 +13123,10 @@ impl Render for Shell {
             .update(cx, |main, cx| main.backdrop_scene(window, cx));
         let (theme, xrb, look, aero_look, pause) = {
             let settings = &self.main.read(cx).settings;
+            let is_light = settings.theme == Theme::Album
+                && settings.default_look.tone == DefaultTone::Light;
+            LIGHT.store(is_light, Ordering::Relaxed);
+            icons::LIGHT_ICONS.store(is_light, Ordering::Relaxed);
             (
                 settings.theme,
                 settings.theme == Theme::Xrb,
@@ -12668,7 +13135,7 @@ impl Render for Shell {
                 settings.pause_unfocused,
             )
         };
-        // On macOS the Album colours backdrop lives on its own layer beneath GPUI's view.
+        // On macOS the Default backdrop lives on its own layer beneath GPUI's view.
         // The window turns transparent for it, GPUI draws only the translucent UI over it,
         // and the layer's contents are kept current here (on every UI frame, e.g. while an
         // album fades) and by its own 10 fps timer (`step_underlay`).
@@ -12850,7 +13317,9 @@ impl Render for Shell {
             .relative()
             .flex()
             .flex_col()
-            .when(!underlay_external, |d| d.bg(rgb(BG)))
+            .when(!underlay_external, |d| {
+                d.bg(rgb(if light() { LIGHT_BG } else { BG }))
+            })
             .text_color(text())
             .text_sm()
             .when(!font.is_empty(), |d| d.font_family(font))
@@ -12984,7 +13453,7 @@ impl Render for Shell {
             // The title strip is drawn here rather than in the cached view: GPUI doesn't
             // replay a cached view's window control areas, so the drag strip and caption
             // buttons would vanish on every frame the backdrop alone redraws.
-            .child(title_bar(window, aero_look.is_some(), self.main.clone(), cx))
+            .child(title_bar(window, aero_look.map(|_| back), self.main.clone(), cx))
             .child(
                 AnyView::from(self.main.clone())
                     .cached(StyleRefinement::default().flex_1().w_full().min_h(px(0.))),
@@ -13249,16 +13718,15 @@ const TITLE_H: f32 = 32.;
 /// The window's own title strip, part of the UI rather than Windows' grey bar. GPUI tells
 /// Windows which parts are the drag area and the caption buttons, so dragging, snapping,
 /// double-click to maximise and the buttons themselves all behave natively.
-fn title_bar(window: &Window, smoke: bool, main: Entity<Main>, cx: &App) -> impl IntoElement {
-    let maximized = window.is_maximized();
+fn title_bar(_window: &Window, aero_hue: Option<f32>, main: Entity<Main>, cx: &App) -> impl IntoElement {
     let settings = &main.read(cx).settings;
     let expanded = settings.sidebar == SidebarMode::Full;
     let toggle = if expanded { icons::Nav::Collapse } else { icons::Nav::Expand };
-    div()
+    let bar = div()
         .h(px(TITLE_H))
         .flex_none()
         // Under Aero, the main area's smoke carries on up through the title strip.
-        .when(smoke, |d| d.bg(gpui::hsla(0., 0., 0., 1. - MAIN_SMOKE)))
+        .when(aero_hue.is_some(), |d| d.bg(gpui::hsla(0., 0., 0., 1. - MAIN_SMOKE)))
         .flex()
         .items_center()
         // The sidebar's toggle, beside where macOS draws its traffic lights. Outside the
@@ -13296,58 +13764,49 @@ fn title_bar(window: &Window, smoke: bool, main: Entity<Main>, cx: &App) -> impl
                         .text_color(dim())
                         .child("LARPlayer"),
                 ),
-        )
-        .when(cfg!(windows), |bar| {
-            bar.child(caption_button(
-                "minimize",
-                "\u{e921}",
-                WindowControlArea::Min,
-                false,
-            ))
-            .child(caption_button(
-                "maximize",
-                if maximized { "\u{e923}" } else { "\u{e922}" },
-                WindowControlArea::Max,
-                false,
-            ))
-            .child(caption_button(
-                "close",
-                "\u{e8bb}",
-                WindowControlArea::Close,
-                true,
-            ))
-        })
+        );
+    #[cfg(windows)]
+    let bar = {
+        use icons::caption::{Button, Style};
+        let style = Style::from_settings(settings, aero_hue);
+        let middle = if _window.is_maximized() { Button::Restore } else { Button::Maximize };
+        bar.child(caption_button(Button::Minimize, style))
+            .child(caption_button(middle, style))
+            .child(caption_button(Button::Close, style))
+    };
+    bar
 }
 
-/// A Windows caption button, with the Segoe Fluent Icons glyph Windows 11 uses.
-// ponytail: Windows 10 has these glyphs in "Segoe MDL2 Assets" instead; fall back if anyone runs 10.
-fn caption_button(
-    id: &'static str,
-    glyph: &'static str,
-    area: WindowControlArea,
-    close: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(px(46.))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .window_control_area(area)
-        .hover(move |s| {
-            if close {
-                s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
-            } else {
-                s.bg(glass_hover())
-            }
-        })
-        .child(
-            div()
-                .font_family("Segoe Fluent Icons")
-                .text_size(px(10.))
-                .child(glyph),
-        )
+/// The glass ends above the bottom of the hitbox. Windows owns the full button,
+/// including the Max area used for snap layouts and restoring a maximized window.
+#[cfg(windows)]
+fn caption_button(button: icons::caption::Button, style: icons::caption::Style) -> impl IntoElement {
+    use icons::caption::Button;
+    let area = match button {
+        Button::Minimize => WindowControlArea::Min,
+        Button::Maximize | Button::Restore => WindowControlArea::Max,
+        Button::Close => WindowControlArea::Close,
+    };
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _| {
+            window.insert_window_control_hitbox(area, hitbox.id);
+            let hovered = hitbox.is_hovered(window);
+            let view = window.current_view();
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && hitbox.is_hovered(window) != hovered {
+                    cx.notify(view);
+                }
+            });
+            let scale = window.scale_factor();
+            let width = (f32::from(bounds.size.width) * scale).round() as u32;
+            let height = (f32::from(bounds.size.height) * scale).round() as u32;
+            icons::paint(bounds, style.image(button, hovered, width, height), window);
+        },
+    )
+    .w(px(style.width(button)))
+    .h_full()
+    .flex_none()
 }
 
 /// Registers a font file with GPUI; returns the families it added (none if already installed).
@@ -13426,6 +13885,7 @@ fn button(
                     stop(0xffffff1a, 1.),
                 )),
         )
+        .child(mark_bubble_pane())
         .child(div().relative().child(label))
         .on_click(on_click)
 }
@@ -13540,6 +14000,7 @@ fn filter_pill(
                     stop(shine_bot, 1.),
                 )),
         )
+        .child(mark_bubble_pane())
         .child(div().relative().child(label))
         .on_click(on_click)
 }
@@ -13921,23 +14382,47 @@ fn stop(color: u32, at: f32) -> gpui::LinearColorStop {
     gpui::linear_color_stop(rgba(color), at)
 }
 
+fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
 /// Text colours: under Aero white and near-white, as the wallpaper behind can be bright.
 fn text() -> Rgba {
-    rgb(if aero() { 0xffffff } else { TEXT })
+    rgb(if aero() {
+        0xffffff
+    } else if light() {
+        LIGHT_TEXT
+    } else {
+        TEXT
+    })
 }
 
 fn dim() -> Rgba {
-    rgb(if aero() { 0xd6e2ea } else { DIM })
+    rgb(if aero() {
+        0xd6e2ea
+    } else if light() {
+        LIGHT_DIM
+    } else {
+        DIM
+    })
 }
 
 /// The fill for a highlighted row or button.
 fn glass() -> Rgba {
-    rgba(if aero() { AERO_GLASS } else { GLASS })
+    rgba(if aero() {
+        AERO_GLASS
+    } else if light() {
+        LIGHT_GLASS
+    } else {
+        GLASS
+    })
 }
 
 fn glass_hover() -> Rgba {
     rgba(if aero() {
         AERO_GLASS_HOVER
+    } else if light() {
+        LIGHT_GLASS_HOVER
     } else {
         GLASS_HOVER
     })
@@ -13949,6 +14434,9 @@ fn glass_hover() -> Rgba {
 fn surface(color: u32) -> gpui::Background {
     if aero() {
         gpui::linear_gradient(180., stop(0xffffff2e, 0.), stop(0x00000047, 1.))
+    } else if light() {
+        let base = if color == SIDEBAR { LIGHT_SIDEBAR } else { LIGHT_PANEL };
+        rgba(base << 8 | if color == SIDEBAR { 0xdd } else { 0xb8 }).into()
     } else {
         rgba(color << 8 | if color == SIDEBAR { 0x99 } else { 0x66 }).into()
     }
@@ -13963,6 +14451,8 @@ fn panel() -> gpui::Background {
             gpui::linear_color_stop(aero_tint(0.24, 0.28, 0.94), 0.),
             gpui::linear_color_stop(aero_tint(0.26, 0.11, 0.96), 1.),
         )
+    } else if light() {
+        rgb(LIGHT_PANEL).into()
     } else {
         rgb(PANEL).into()
     }
@@ -13996,7 +14486,7 @@ fn backdrop_texels((w, h): (f32, f32)) -> (u32, u32) {
     )
 }
 
-/// The whole Album colours backdrop (base, accent gradient and washes) baked into one
+/// The whole Default backdrop (base, accent gradient and washes) baked into one
 /// small opaque image and stretched over `bounds`: one textured quad a frame instead of a
 /// full-window solid, a full-window gradient and a washes image. The one-texel bleed round
 /// the image keeps GPUI's atlas filtering from pulling in its neighbours.
@@ -14046,7 +14536,7 @@ fn paint_album_backdrop(
 /// textured quad a frame rather than a full-window gradient per wash. Under the XRB wave
 /// they're re-baked only every `WASH_REBAKE`, as they drift slowly; between, the same
 /// texture is drawn again with nothing uploaded. `every_frame` re-bakes every frame (the
-/// Album colours theme, where the swirl is the motion, and while albums blend). `last`
+/// Default theme, where the swirl is the motion, and while albums blend). `last`
 /// holds the current image and when it was baked; a replaced one is freed.
 fn paint_washes_image(
     scene: &Scene,

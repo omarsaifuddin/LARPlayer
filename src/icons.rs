@@ -7,6 +7,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(windows)]
+pub mod caption;
 mod controls;
 mod navigation;
 pub use controls::Control;
@@ -215,6 +217,8 @@ pub fn paint(at: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
+    #[cfg(windows)]
+    Caption(caption::Style, caption::Button, bool, u32, u32),
     Navigation(Nav, crate::config::Theme, u32, u16),
     Control(Control, crate::config::Theme, u32, [u16; 3]),
     Glyph(Glyph, u32, [u8; 4]),
@@ -284,9 +288,15 @@ fn turned(rgb: [u8; 3], hue: u16) -> [u8; 3] {
 
 /// Ribbon's icons in flat white, not the player buttons' greys (`XrbLook::flat_icons`).
 pub static FLAT_RIBBON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Default theme's static Light mode: draw dark charcoal icons instead of white ones.
+pub static LIGHT_ICONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn flat_ribbon() -> bool {
     FLAT_RIBBON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn light_icons() -> bool {
+    LIGHT_ICONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// One of Ribbon's icons (white shapes, 24 across) with its finish on: flat white over a

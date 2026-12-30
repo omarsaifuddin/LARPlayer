@@ -23,6 +23,7 @@ spotifyapis = { path = "spotifyapis" }
 # Sonora's YouTube Music InnerTube client (vendored for a patched QuickJS, see its Cargo.toml)
 # and its native, ephemeral sign-in webview.
 ytmusic = { path = "vendor/ytmusic" }
+widevine = { path = "vendor/widevine", features = ["cdm"] }
 webview = { git = "https://github.com/sonorahq/sonora", rev = "7c443ec", package = "webview" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "net", "fs", "io-util", "macros", "process", "sync", "time"] }
 # Already in the tree through spotifyapis: Soloist takes its commands over a WebSocket.
@@ -53,6 +54,7 @@ unicode-segmentation = "1"
 roxmltree = "0.21"
 url = "2"
 ureq = { version = "3", features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 # Translates LiquidGlass's WebGL shaders for the GPU APIs GPUI draws with.
 naga = { version = "31", features = ["glsl-in", "wgsl-out", "hlsl-out", "spv-out"] }
 bitcode = { version = "0.6", features = ["serde"] }
@@ -66,7 +68,7 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 block2 = "0.6"
-# The Album colours backdrop's own layer under the GPUI view (mac_backdrop).
+# The Default backdrop's own layer under the GPUI view (mac_backdrop).
 raw-window-handle = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAttributedString", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSParagraphStyle", "NSResponder", "NSScreen", "NSText", "NSTrackingArea", "NSView", "NSColor", "NSStringDrawing", "objc2-quartz-core"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFString"] }

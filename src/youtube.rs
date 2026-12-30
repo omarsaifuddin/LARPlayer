@@ -138,7 +138,17 @@ fn collect_channels(
 /// Discovers every YouTube account and Brand channel reachable by `cookies` (matching
 /// Sonora's `accounts::list` across `authuser = 0..8`).
 pub(crate) fn discover_channels(cookies: &str) -> Result<Vec<Channel>> {
+    discover_channels_for(None, cookies)
+}
+
+/// Same as [`discover_channels`], but when `source_id` is `Some` it loads and rotates the
+/// source's persisted cookie jar instead of sending the unrotated seed string from the keyring.
+pub(crate) fn discover_channels_for(
+    source_id: Option<&SourceId>,
+    cookies: &str,
+) -> Result<Vec<Channel>> {
     let cookies = validate_cookies(cookies)?;
+    let persisted = source_id.map(cookie_path);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -147,8 +157,26 @@ pub(crate) fn discover_channels(cookies: &str) -> Result<Vec<Channel>> {
         const LIMIT: usize = 8;
         let mut found = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        // If we are reading from an existing source's cookie store and it hasn't been rotated
+        // recently, rotate once up front just like Sonora's `restore_cookies`.
+        if let Some(path) = &persisted
+            && path.exists()
+            && !is_fresh(rotated_at(path))
+        {
+            let probe = YtMusic::with_cookies(cookies.clone()).persist_cookies(path.clone());
+            if let Err(error) = probe.rotate_cookies().await {
+                let msg = format!("{error:#}");
+                if !msg.contains("429") {
+                    eprintln!("ytmusic: cookie rotation before channel discovery failed: {msg}");
+                }
+            }
+        }
         for index in 0..LIMIT {
-            let identities = match YtMusic::with_cookies(cookies.clone()).as_user(index).identities().await {
+            let mut client = YtMusic::with_cookies(cookies.clone()).as_user(index);
+            if let Some(path) = &persisted {
+                client = client.persist_cookies(path.clone());
+            }
+            let identities = match client.identities().await {
                 Ok(identities) => identities,
                 Err(error) if index == 0 => {
                     return Err(error).context("reading YouTube Music channels");
@@ -166,10 +194,21 @@ pub(crate) fn discover_channels(cookies: &str) -> Result<Vec<Channel>> {
     })
 }
 
+/// How often a signed-in session asks Google for fresh cookies, matching Sonora's cadence
+/// (and an open YouTube tab).
+const ROTATION: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// How often the rotation loop checks the wall clock (`SystemTime`). A machine that slept past
+/// a rotation catches up within this, since monotonic timers pause while the OS is suspended.
+const ROTATION_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct YouTubeProvider {
     id: SourceId,
     name: String,
     pub(crate) api: Arc<YtMusic>,
+    /// Wall-clock time of the last rotation (or `None` if no cookie store has been written yet).
+    /// Shared between the 60s `keep_fresh` loop and `block()` so requests after startup or OS
+    /// sleep wait for rotation instead of racing ahead with expired `*PSIDTS` cookies.
+    last_rotated: Arc<tokio::sync::Mutex<Option<std::time::SystemTime>>>,
     runtime: tokio::runtime::Runtime,
     http: ureq::Agent,
 }
@@ -181,6 +220,55 @@ fn cookie_path(id: &SourceId) -> std::path::PathBuf {
 
 fn cookie_seed_path(id: &SourceId) -> std::path::PathBuf {
     crate::config::dir().join(format!("{id}.ytmusic.cookies.seed"))
+}
+
+/// When the persisted cookie store was last written, which is when Google last rotated the
+/// session. `None` when no store exists yet (after a fresh sign-in or on an older install).
+fn rotated_at(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+fn is_fresh(at: Option<std::time::SystemTime>) -> bool {
+    at.is_some_and(|at| at.elapsed().is_ok_and(|elapsed| elapsed < ROTATION))
+}
+
+/// Rotates the session cookies if at least [`ROTATION`] of wall-clock time has elapsed since
+/// the last rotation (or if no rotation has happened yet on a restored session).
+async fn ensure_fresh(
+    api: &YtMusic,
+    last_rotated: &tokio::sync::Mutex<Option<std::time::SystemTime>>,
+) {
+    let mut rotated = last_rotated.lock().await;
+    if is_fresh(*rotated) {
+        return;
+    }
+    if let Err(error) = api.rotate_cookies().await {
+        let msg = format!("{error:#}");
+        if !msg.contains("429") {
+            eprintln!("ytmusic: cookie rotation failed: {msg}");
+        }
+    }
+    *rotated = Some(std::time::SystemTime::now());
+}
+
+/// Rotates the session cookies every [`ROTATION`] of wall-clock time for as long as the
+/// client lives, matching Sonora's `keep_fresh`. Polling `SystemTime` every [`ROTATION_CHECK`]
+/// ensures a machine waking from sleep catches up within a minute.
+fn keep_fresh(
+    api: std::sync::Weak<YtMusic>,
+    last_rotated: Arc<tokio::sync::Mutex<Option<std::time::SystemTime>>>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(ROTATION_CHECK).await;
+            let Some(api) = api.upgrade() else {
+                return;
+            };
+            ensure_fresh(&api, &last_rotated).await;
+        }
+    });
 }
 
 /// Removes persisted rotated cookies for a removed or re-signed-in YouTube Music source.
@@ -197,22 +285,42 @@ fn seed_fingerprint(cookies: &str) -> String {
 }
 
 impl YouTubeProvider {
+    /// Builds a provider for an existing/restored YouTube Music session. If the persisted
+    /// cookie jar is older than 10 minutes (or missing), the first API call rotates cookies
+    /// before sending any InnerTube request.
     pub fn new(config: &SourceConfig, secret: &str) -> Result<Self> {
+        Self::build(config, secret, false)
+    }
+
+    /// Builds a provider for a brand-new WebView sign-in. Clears any leftover cookie jar from
+    /// an earlier login and starts the 10-minute wall-clock rotation cadence from now, matching
+    /// Sonora's `connect()`.
+    pub fn new_signed_in(config: &SourceConfig, secret: &str) -> Result<Self> {
+        Self::build(config, secret, true)
+    }
+
+    fn build(config: &SourceConfig, secret: &str, fresh_sign_in: bool) -> Result<Self> {
         let session = StoredSession::parse(secret).context("reading YouTube Music cookies")?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .context("starting YouTube Music network runtime")?;
-        // If the user re-signed in with fresh cookies, clear the old persisted jar first so
-        // `persist_cookies` seeds from the fresh session instead of stale rotated cookies.
+        // If this is a brand-new sign-in or the keyring cookies changed, clear any old
+        // persisted jar so `persist_cookies` seeds from the fresh session.
         let path = cookie_path(&config.id);
         let seed_file = cookie_seed_path(&config.id);
         let fp = seed_fingerprint(&session.cookies);
-        if std::fs::read_to_string(&seed_file).ok().as_deref() != Some(fp.as_str()) {
+        if fresh_sign_in || std::fs::read_to_string(&seed_file).ok().as_deref() != Some(fp.as_str())
+        {
             std::fs::remove_file(&path).ok();
             let _ = crate::config::replace(&seed_file, fp.as_bytes());
         }
+        let initial_rotated = if fresh_sign_in {
+            Some(std::time::SystemTime::now())
+        } else {
+            rotated_at(&path)
+        };
         let mut api = YtMusic::with_cookies(session.cookies)
             .as_user(session.authuser)
             .persist_cookies(path);
@@ -220,36 +328,26 @@ impl YouTubeProvider {
             api = api.as_page(page_id);
         }
         let api = Arc::new(api);
-        // Google invalidates unrotated YouTube sessions within ~1 hour; rotate on startup
-        // and every 10 minutes in the background (429 means it rotated <10m ago and is fine).
-        let rotator = Arc::downgrade(&api);
-        runtime.spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10 * 60));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                interval.tick().await;
-                let Some(api) = rotator.upgrade() else {
-                    break;
-                };
-                if let Err(error) = api.rotate_cookies().await {
-                    let msg = format!("{error:#}");
-                    if !msg.contains("429") {
-                        eprintln!("ytmusic: cookie rotation failed: {msg}");
-                    }
-                }
-            }
-        });
+        let last_rotated = Arc::new(tokio::sync::Mutex::new(initial_rotated));
+        {
+            let _guard = runtime.enter();
+            keep_fresh(Arc::downgrade(&api), Arc::clone(&last_rotated));
+        }
         Ok(Self {
             id: config.id.clone(),
             name: config.name(),
             api,
+            last_rotated,
             runtime,
             http: ureq::Agent::new_with_defaults(),
         })
     }
 
     fn block<T>(&self, future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-        self.runtime.block_on(future)
+        self.runtime.block_on(async {
+            ensure_fresh(&self.api, &self.last_rotated).await;
+            future.await
+        })
     }
 
     fn yt_track(&self, track: YtTrack) -> Track {

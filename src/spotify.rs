@@ -651,6 +651,10 @@ impl Provider for SpotifyProvider {
             ))
     }
 
+    fn can_reorder_playlists(&self) -> bool {
+        true
+    }
+
     fn reorder_playlist(
         &self,
         id: &crate::provider::PlaylistId,

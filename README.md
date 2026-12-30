@@ -19,15 +19,15 @@ LARPlayer takes its colours from the album that's playing, down to the glass ico
 | ![The Aero theme turned red by a red album cover, with soap bubbles bending the cover](assets/screenshots/aero-aurora-colour.webp) | ![The Ribbon theme turned red by the same cover](assets/screenshots/ribbon-colour.webp) |
 
 A black-and-white cover has no colour to give. Aero falls back to colours of its own, while Ribbon
-and Album colours go grey along with it:
+and Default go grey along with it:
 
 | Aero (Aurora) | Aero (Skyline) |
 |---|---|
 | ![The Aero theme in Aurora's green beside a monochrome cover](assets/screenshots/aero-aurora-monochrome.webp) | ![The Aero theme in Skyline's blue beside the same cover](assets/screenshots/aero-skyline-monochrome.webp) |
 
-| Ribbon | Album colours |
+| Ribbon | Default |
 |---|---|
-| ![The Ribbon theme in greys beside the same cover](assets/screenshots/ribbon-monochrome.webp) | ![The Album colours theme in greys beside the same cover](assets/screenshots/album-colours-monochrome.webp) |
+| ![The Ribbon theme in greys beside the same cover](assets/screenshots/ribbon-monochrome.webp) | ![The Default theme in greys beside the same cover](assets/screenshots/album-colours-monochrome.webp) |
 
 ## Before you add a streaming service
 

@@ -47,8 +47,12 @@ fn rotate(color: Hsla, degrees: f32) -> Hsla {
 pub const WASHES: usize = 4;
 /// The window's colour when no album is open or playing (LARPlayer's base colour).
 const NEUTRAL: Rgba = Rgba { r: 0x12 as f32 / 255., g: 0x12 as f32 / 255., b: 0x12 as f32 / 255., a: 1. };
+/// Light neutral grey base for Default theme's static Light mode.
+const NEUTRAL_LIGHT: Rgba = Rgba { r: 0xe6 as f32 / 255., g: 0xe6 as f32 / 255., b: 0xe8 as f32 / 255., a: 1. };
 /// LARPlayer's own accent, for when no album sets one.
 pub const ACCENT: Rgba = Rgba { r: 0xf2 as f32 / 255., g: 0xf2 as f32 / 255., b: 0xf2 as f32 / 255., a: 1. };
+/// Dark accent for Default theme's static Light mode.
+pub const ACCENT_LIGHT: Rgba = Rgba { r: 0x1a as f32 / 255., g: 0x1a as f32 / 255., b: 0x1d as f32 / 255., a: 1. };
 
 /// A full-window linear gradient: `color` at full strength (its alpha) where the gradient
 /// starts, fading to nothing `reach` of the way along. `angle` is CSS-style degrees.
@@ -110,10 +114,15 @@ pub fn scene(main: Hsla, seed: u64) -> Scene {
     }
 }
 
-/// No album: the plain base colour and LARPlayer's pink, with `like`'s washes in place but
+/// No album: the plain base colour and LARPlayer's accent, with `like`'s washes in place but
 /// invisible, so an album fading in rises where it will sit rather than swinging round.
 pub fn neutral(like: &Scene) -> Scene {
     Scene { base: NEUTRAL, washes: like.washes.map(|w| Wash { color: Rgba { a: 0., ..w.color }, ..w }), accent: ACCENT }
+}
+
+/// Static neutral light-grey scene for Default theme's Light mode.
+pub fn neutral_light(like: &Scene) -> Scene {
+    Scene { base: NEUTRAL_LIGHT, washes: like.washes.map(|w| Wash { color: Rgba { a: 0., ..w.color }, ..w }), accent: ACCENT_LIGHT }
 }
 
 /// The washes laid over one another into a small image (straight alpha, in GPUI's BGRA

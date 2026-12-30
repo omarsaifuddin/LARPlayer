@@ -50,6 +50,7 @@ pub enum SourceKind {
     Spotify,
     Tidal,
     YouTube,
+    AppleMusic,
     Local,
 }
 
@@ -60,6 +61,7 @@ impl SourceKind {
             SourceKind::Spotify => "spotify",
             SourceKind::Tidal => "tidal",
             SourceKind::YouTube => "youtube",
+            SourceKind::AppleMusic => "apple",
             SourceKind::Local => "local",
         }
     }
@@ -70,6 +72,7 @@ impl SourceKind {
             SourceKind::Spotify => "Spotify",
             SourceKind::Tidal => "Tidal",
             SourceKind::YouTube => "YouTube Music",
+            SourceKind::AppleMusic => "Apple Music",
             SourceKind::Local => "Local library",
         }
     }
@@ -83,6 +86,7 @@ impl SourceKind {
             SourceKind::Spotify => Some("Playback needs Spotify Premium"),
             SourceKind::Tidal => Some("Playback needs a paid Tidal plan"),
             SourceKind::YouTube => None,
+            SourceKind::AppleMusic => Some("Playback needs Apple Music + Widevine CDM"),
         }
     }
 }
@@ -533,8 +537,12 @@ pub trait Provider: Send + Sync {
         anyhow::bail!("this source has no playlists")
     }
 
+    /// Whether `reorder_playlist` is supported for editable playlists on this source.
+    fn can_reorder_playlists(&self) -> bool {
+        false
+    }
+
     /// Moves the track at `from` to `to` within `id`.
-    #[allow(dead_code)]
     fn reorder_playlist(&self, _id: &PlaylistId, _from: usize, _to: usize) -> Result<()> {
         anyhow::bail!("this source cannot reorder playlists")
     }

@@ -13,6 +13,7 @@ struct Ring {
     sample_rate: u32,
     at: Option<Instant>,
     epoch: u64,
+    write_seq: u64,
 }
 
 /// Shared mono ring buffer fed by `TapSource` on the audio thread.
@@ -36,6 +37,7 @@ impl AudioTap {
                 sample_rate: 44_100,
                 at: None,
                 epoch: 0,
+                write_seq: 0,
             })),
         }
     }
@@ -61,15 +63,21 @@ impl AudioTap {
             ring.buf[p] = s;
             ring.pos = (p + 1) % cap;
         }
+        ring.write_seq = ring.write_seq.wrapping_add(1);
     }
 
-    /// Returns the most recent `FFT_SIZE` samples, sample rate, and epoch if audio played in the last 250 ms.
-    pub fn recent(&self, out: &mut [f32; FFT_SIZE]) -> Option<(u32, u64)> {
+    /// Copies the most recent `FFT_SIZE` samples only when newer audio arrived since `last_seq`.
+    /// Returns `Some((sample_rate, epoch, write_seq, updated))` if audio played in the last 250 ms.
+    pub fn recent_if_new(&self, last_seq: u64, out: &mut [f32; FFT_SIZE]) -> Option<(u32, u64, u64, bool)> {
         let Ok(ring) = self.inner.lock() else {
             return None;
         };
         if ring.at?.elapsed() > Duration::from_millis(250) {
             return None;
+        }
+        let seq = ring.write_seq;
+        if seq == last_seq {
+            return Some((ring.sample_rate, ring.epoch, seq, false));
         }
         let cap = ring.buf.len();
         let pos = ring.pos;
@@ -81,7 +89,14 @@ impl AudioTap {
             out[..first].copy_from_slice(&ring.buf[start..]);
             out[first..].copy_from_slice(&ring.buf[..FFT_SIZE - first]);
         }
-        Some((ring.sample_rate, ring.epoch))
+        Some((ring.sample_rate, ring.epoch, seq, true))
+    }
+
+    /// Returns the most recent `FFT_SIZE` samples, sample rate, and epoch if audio played in the last 250 ms.
+    #[allow(dead_code)]
+    pub fn recent(&self, out: &mut [f32; FFT_SIZE]) -> Option<(u32, u64)> {
+        let (sr, epoch, _, _) = self.recent_if_new(u64::MAX, out)?;
+        Some((sr, epoch))
     }
 }
 
@@ -655,6 +670,8 @@ pub struct Analyzer {
     smoothed: [f32; FFT_SIZE / 2],
     range: [Option<(f32, f32)>; 3],
     last_epoch: u64,
+    last_write_seq: u64,
+    last_target: (f32, f32, f32),
 }
 
 impl Default for Analyzer {
@@ -682,37 +699,50 @@ impl Analyzer {
             smoothed: [0.0; FFT_SIZE / 2],
             range: [None; 3],
             last_epoch: 0,
+            last_write_seq: 0,
+            last_target: (0.0, 0.0, 0.0),
         }
     }
 
     pub fn update(&mut self, tap: Option<&AudioTap>, dt: f32, t: f32) {
-        let (bass, mid, treble) = if let Some((sr, epoch)) = tap.and_then(|tap| tap.recent(&mut self.samples)) {
+        let (bass, mid, treble) = if let Some((sr, epoch, seq, updated)) =
+            tap.and_then(|tap| tap.recent_if_new(self.last_write_seq, &mut self.samples))
+        {
             if epoch != self.last_epoch {
                 self.last_epoch = epoch;
                 self.range = [None; 3];
             }
-            for i in 0..FFT_SIZE {
-                self.re[i] = self.samples[i] * self.window[i];
-                self.im[i] = 0.0;
+            if !updated {
+                self.last_target
+            } else {
+                self.last_write_seq = seq;
+                for i in 0..FFT_SIZE {
+                    self.re[i] = self.samples[i] * self.window[i];
+                    self.im[i] = 0.0;
+                }
+                fft_in_place(&mut self.re, &mut self.im);
+                let smoothing = 0.72f32.powf(dt * 60.0);
+                for k in 0..(FFT_SIZE / 2) {
+                    let mag =
+                        (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt() / FFT_SIZE as f32;
+                    self.smoothed[k] = smoothing * self.smoothed[k] + (1.0 - smoothing) * mag;
+                }
+                let mut v = [0.0f32; 3];
+                for i in 0..3 {
+                    let db = band_db(&self.smoothed, BANDS[i].0, BANDS[i].1, sr);
+                    let (lo, hi) = self.range[i].get_or_insert((db - MIN_SPAN, db));
+                    let k = 1.0 - (-dt / MEMORY[i]).exp();
+                    *hi = if db > *hi { db } else { *hi + (db - *hi) * k };
+                    *lo = if db < *lo { db } else { *lo + (db - *lo) * k };
+                    let place = ((db - *lo) / (*hi - *lo).max(MIN_SPAN)).clamp(0.0, 1.0);
+                    v[i] = place * ((db - SILENT[i]) / 20.0).clamp(0.0, 1.0);
+                }
+                let target = (v[0], v[1], v[2]);
+                self.last_target = target;
+                target
             }
-            fft_in_place(&mut self.re, &mut self.im);
-            let smoothing = 0.72f32.powf(dt * 60.0);
-            for k in 0..(FFT_SIZE / 2) {
-                let mag = (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt() / FFT_SIZE as f32;
-                self.smoothed[k] = smoothing * self.smoothed[k] + (1.0 - smoothing) * mag;
-            }
-            let mut v = [0.0f32; 3];
-            for i in 0..3 {
-                let db = band_db(&self.smoothed, BANDS[i].0, BANDS[i].1, sr);
-                let (lo, hi) = self.range[i].get_or_insert((db - MIN_SPAN, db));
-                let k = 1.0 - (-dt / MEMORY[i]).exp();
-                *hi = if db > *hi { db } else { *hi + (db - *hi) * k };
-                *lo = if db < *lo { db } else { *lo + (db - *lo) * k };
-                let place = ((db - *lo) / (*hi - *lo).max(MIN_SPAN)).clamp(0.0, 1.0);
-                v[i] = place * ((db - SILENT[i]) / 20.0).clamp(0.0, 1.0);
-            }
-            (v[0], v[1], v[2])
         } else {
+            self.last_write_seq = 0;
             let beat = (0.5 + 0.5 * (t * 2.4).sin()).powf(3.0);
             (
                 0.16 + beat * 0.38,
@@ -819,5 +849,31 @@ mod tests {
             analyzer.update(Some(&tap), 1.0 / 45.0, 0.0);
         }
         assert!(analyzer.treble > analyzer.bass && analyzer.treble > analyzer.mid);
+    }
+
+    #[test]
+    fn recent_if_new_skips_unchanged_batches() {
+        let tap = AudioTap::new();
+        let mut buf = [0.0f32; FFT_SIZE];
+        assert!(tap.recent_if_new(0, &mut buf).is_none());
+
+        let samples = [0.25f32; 64];
+        tap.push_batch(&samples, 48_000);
+        let (sr, _, seq1, updated1) = tap.recent_if_new(0, &mut buf).unwrap();
+        assert_eq!(sr, 48_000);
+        assert!(updated1);
+        assert!(seq1 > 0);
+
+        let mut unchanged = [9.0f32; FFT_SIZE];
+        let (_, _, seq2, updated2) = tap.recent_if_new(seq1, &mut unchanged).unwrap();
+        assert!(!updated2);
+        assert_eq!(seq2, seq1);
+        assert_eq!(unchanged[0], 9.0, "buffer must not be copied when unchanged");
+
+        tap.push_batch(&samples, 48_000);
+        let (_, _, seq3, updated3) = tap.recent_if_new(seq1, &mut unchanged).unwrap();
+        assert!(updated3);
+        assert_ne!(seq3, seq1);
+        assert_eq!(unchanged[FFT_SIZE - 1], 0.25);
     }
 }

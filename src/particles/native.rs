@@ -40,6 +40,7 @@ cbuffer Params : register(b0) {
     float4 p4;       // mouse.x, mouse.y, mouse_vel.x, mouse_vel.y
     float4 p5;       // bass, mid, treble, sway_sin
     float4 p6;       // sway_cos, inv_w, inv_h, sat
+    float4 p7;       // light_mode, unused, unused, unused
     float4 bursts[8];
 };
 
@@ -186,7 +187,7 @@ ParticleOut particle_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     twinkle = lerp(twinkle, 0.45 + 1.3 * abs(sin(real * 7.0 + s.z * 90.0)), treble * 0.85);
     float3 col = hsl2rgb(hue, 0.92 * p6.w, 0.60);
     col = lerp(col, float3(1.0, 1.0, 1.0), sparkle * 0.75);
-    float glow = (0.30 + 0.70 * twinkle) * (1.0 + ring * 2.2 + push * 0.9) * (0.65 + mid * 0.95);
+    float glow = (0.42 + 0.58 * twinkle) * (1.0 + ring * 2.2 + push * 0.9) * (0.78 + mid * 0.85);
 
     float sizeBoost = 1.0 + mid * 1.25 + ring * 1.6;
     float pxSize = clamp(p2.y * p3.x * persp * sizeBoost * (0.55 + s.w * 0.9), 1.5, 24.0);
@@ -203,7 +204,10 @@ ParticleOut particle_vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 }
 
 float4 particle_ps(ParticleOut v) : SV_Target {
-    float d = length(v.uv - float2(0.5, 0.5));
+    float2 dv = v.uv - float2(0.5, 0.5);
+    float d2 = dot(dv, dv);
+    if (d2 >= 0.25) discard;
+    float d = sqrt(d2);
     float a = smoothstep(0.5, 0.0, d);
     a *= a;
     return float4(v.col * a * v.glow * 0.55, a);
@@ -223,12 +227,24 @@ QuadOut composite_vs(uint vid : SV_VertexID) {
 
 float4 composite_ps(QuadOut v) : SV_Target {
     float4 c = saturate(accumTex.Sample(linearSampler, v.uv));
-    // Soft center smoke so bright themes/backdrops stay readable, fading out at all four edges.
-    float back = 0.42 * smoothstep(1.15, 0.2, length((v.uv - 0.5) * 2.0));
-    float4 o = c + float4(0.0, 0.0, 0.0, back) * (1.0 - c.a);
     float2 e = min(v.uv, 1.0 - v.uv);
-    o *= smoothstep(0.0, 0.14, e.x) * smoothstep(0.0, 0.14, e.y);
-    return o;
+    float edge = smoothstep(0.0, 0.14, e.x) * smoothstep(0.0, 0.14, e.y);
+    if (p7.x > 0.5) {
+        // Light mode: render crisp dark ink particles directly on the light grey backdrop
+        // with no muddy grey smoke oval behind them.
+        float energy = max(c.r, max(c.g, c.b));
+        float alpha = (energy > 1e-4) ? saturate(pow(energy, 0.72) * 1.15) : 0.0;
+        float3 hueCol = (energy > 1e-4) ? saturate(c.rgb / energy) : float3(0.08, 0.08, 0.10);
+        float3 ink = lerp(float3(0.08, 0.08, 0.10), hueCol * 0.42, saturate(p6.w));
+        return float4(ink * alpha, alpha) * edge;
+    }
+    // Gentle midtone lift so quiet/low-reactivity passages stay crisp against the backdrop.
+    c.rgb = (max(c.r, max(c.g, c.b)) > 1e-4) ? saturate(pow(max(c.rgb, 1e-5), 0.85) * 1.12) : float3(0.0, 0.0, 0.0);
+    c.a = (c.a > 1e-4) ? saturate(pow(c.a, 0.88)) : 0.0;
+    // Soft center smoke so bright themes/backdrops stay readable, fading out at all four edges.
+    float back = 0.34 * smoothstep(1.15, 0.2, length((v.uv - 0.5) * 2.0));
+    float4 o = c + float4(0.0, 0.0, 0.0, back) * (1.0 - c.a);
+    return o * edge;
 }
 "#;
 
@@ -249,6 +265,7 @@ struct ParamsCBuffer {
     p4: [f32; 4],
     p5: [f32; 4],
     p6: [f32; 4],
+    p7: [f32; 4],
     bursts: [[f32; 4]; MAX_BURSTS],
 }
 
@@ -272,20 +289,38 @@ pub struct Layer {
     rasterizer: ID3D11RasterizerState,
     sampler: ID3D11SamplerState,
     size: (u32, u32),
+    buffer_size: (u32, u32),
     origin: (i32, i32),
     comp: Option<(IDCompositionDevice, IDCompositionVisual, IDCompositionVisual)>,
     timing: Option<d3d::Timing>,
 }
 
+fn half_extent(size: (u32, u32)) -> (u32, u32) {
+    ((size.0 / 2).max(1), (size.1 / 2).max(1))
+}
+
+fn scale_chain(chain: &IDXGISwapChain1, buffer: (u32, u32), size: (u32, u32)) -> Result<()> {
+    let transform = DXGI_MATRIX_3X2_F {
+        _11: size.0 as f32 / buffer.0 as f32,
+        _22: size.1 as f32 / buffer.1 as f32,
+        ..Default::default()
+    };
+    // SAFETY: this is a composition chain and both dimensions are positive.
+    unsafe {
+        chain
+            .cast::<IDXGISwapChain2>()?
+            .SetMatrixTransform(&transform)?;
+    }
+    Ok(())
+}
+
 fn create_half_accum(
     device: &ID3D11Device,
-    size: (u32, u32),
+    buffer: (u32, u32),
 ) -> Result<(ID3D11RenderTargetView, ID3D11ShaderResourceView)> {
-    let w = (size.0 / 2).max(1);
-    let h = (size.1 / 2).max(1);
     let desc = D3D11_TEXTURE2D_DESC {
-        Width: w,
-        Height: h,
+        Width: buffer.0,
+        Height: buffer.1,
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -319,10 +354,12 @@ impl Layer {
         let (device, c, generation) = external::device().context("no D3D11 renderer")?;
         let context: ID3D11DeviceContext1 = c.cast()?;
         let size = (size.0.max(1), size.1.max(1));
+        let buffer_size = half_extent(size);
 
         unsafe {
-            let (chain, output) = d3d::make_output(&device, size)?;
-            let (accum_rtv, accum_srv) = create_half_accum(&device, size)?;
+            let (chain, output) = d3d::make_output(&device, buffer_size)?;
+            scale_chain(&chain, buffer_size, size)?;
+            let (accum_rtv, accum_srv) = create_half_accum(&device, buffer_size)?;
 
             let mut state = None;
             device.cast::<ID3D11Device1>()?.CreateDeviceContextState(
@@ -449,6 +486,7 @@ impl Layer {
                 rasterizer: rasterizer.context("missing rasterizer")?,
                 sampler: sampler.context("missing sampler")?,
                 size,
+                buffer_size,
                 origin: (0, 0),
                 comp: None,
             })
@@ -472,8 +510,13 @@ impl Layer {
             }
         }
         if self.size != size {
-            d3d::resize_output(&self.device, &self.chain, &mut self.output, size)?;
-            (self.accum_rtv, self.accum_srv) = create_half_accum(&self.device, size)?;
+            let buffer = half_extent(size);
+            if self.buffer_size != buffer {
+                d3d::resize_output(&self.device, &self.chain, &mut self.output, buffer)?;
+                (self.accum_rtv, self.accum_srv) = create_half_accum(&self.device, buffer)?;
+                self.buffer_size = buffer;
+            }
+            scale_chain(&self.chain, self.buffer_size, size)?;
             self.size = size;
         }
         Ok(())
@@ -495,6 +538,7 @@ impl Layer {
                 1.0 / self.size.1 as f32,
                 u.sat,
             ],
+            p7: [if u.light_mode { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             bursts: u.bursts,
         };
 
@@ -515,17 +559,9 @@ impl Layer {
             let c: &ID3D11DeviceContext = &self.context;
             let sample = self.timing.as_mut().map(|t| t.begin(c));
 
-            let half_w = (self.size.0 / 2).max(1) as f32;
-            let half_h = (self.size.1 / 2).max(1) as f32;
             let half_vp = D3D11_VIEWPORT {
-                Width: half_w,
-                Height: half_h,
-                MaxDepth: 1.0,
-                ..Default::default()
-            };
-            let full_vp = D3D11_VIEWPORT {
-                Width: self.size.0 as f32,
-                Height: self.size.1 as f32,
+                Width: self.buffer_size.0 as f32,
+                Height: self.buffer_size.1 as f32,
                 MaxDepth: 1.0,
                 ..Default::default()
             };
@@ -545,13 +581,14 @@ impl Layer {
             c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             c.DrawInstanced(4, u.count.min(MAX_PARTICLES), 0, 0);
 
-            // Pass 2: fullscreen composite + background gradient + soft tone-map + dither.
+            // Pass 2: composite into the half-res composition swap chain; DWM stretches it cleanly.
             c.PSSetShaderResources(0, Some(&[None]));
             c.OMSetRenderTargets(Some(&[self.output.clone()]), None);
             c.OMSetBlendState(None, None, 0xFFFF_FFFF);
-            c.RSSetViewports(Some(&[full_vp]));
+            c.RSSetViewports(Some(&[half_vp]));
             c.VSSetShader(&self.composite_vs, None);
             c.PSSetShader(&self.composite_ps, None);
+            c.PSSetConstantBuffers(0, Some(&[Some(self.cbuf.clone())]));
             c.PSSetShaderResources(1, Some(&[Some(self.accum_srv.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

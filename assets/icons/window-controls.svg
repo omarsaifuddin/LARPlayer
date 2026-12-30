@@ -1,0 +1,283 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="360" viewBox="0 0 200 360">
+  <title>LARPlayer window controls</title>
+  <!-- Standard/Ribbon/Flat: 46 x 32 cells with a 2-unit gutter (x = 2 + 50*col).
+       Aero (rows 3-5): authentic Windows Vista/7 proportions:
+         Minimize: 28 x 32 at x=2
+         Maximize: 28 x 32 at x=34
+         Restore:  28 x 32 at x=66
+         Close:    47 x 32 at x=98
+       Glass capsule height is 20px inside the 32px strip (y=0..20 + 1px drop shadow).
+       Aero rows: normal (218), hovered (254), pressed (290), inactive (326). -->
+  <defs>
+    <!-- Ribbon / Flat gradients -->
+    <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fcfdff"/>
+      <stop offset="0.5" stop-color="#e3e6ee"/>
+      <stop offset="1" stop-color="#aaacb6"/>
+    </linearGradient>
+
+    <!-- Authentic Vista/7 Aero glass gradients -->
+    <!-- Normal Min/Max/Restore: translucent sky-tinted glass (keeps hue for album-hue shift) -->
+    <linearGradient id="aero-idle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d8ecfa" stop-opacity=".78"/>
+      <stop offset="0.46" stop-color="#8cb7d9" stop-opacity=".46"/>
+      <stop offset="0.50" stop-color="#3c6f9c" stop-opacity=".56"/>
+      <stop offset="0.86" stop-color="#538ebf" stop-opacity=".58"/>
+      <stop offset="1" stop-color="#9bd0f5" stop-opacity=".74"/>
+    </linearGradient>
+    <!-- Hovered Min/Max/Restore: luminous cyan-aqua DWM glow -->
+    <linearGradient id="aero-fill-hover" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b8f0ff" stop-opacity=".95"/>
+      <stop offset="0.45" stop-color="#38b8f5" stop-opacity=".92"/>
+      <stop offset="0.50" stop-color="#026ec2" stop-opacity=".97"/>
+      <stop offset="0.84" stop-color="#129be8" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#7ce2ff" stop-opacity=".98"/>
+    </linearGradient>
+    <!-- Pressed Min/Max/Restore: deeper pressed sapphire glass -->
+    <linearGradient id="aero-press" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#76b2d6" stop-opacity=".95"/>
+      <stop offset="0.45" stop-color="#2a6d9c" stop-opacity=".92"/>
+      <stop offset="0.50" stop-color="#083d6b" stop-opacity=".97"/>
+      <stop offset="0.86" stop-color="#176194" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#599fc9" stop-opacity=".96"/>
+    </linearGradient>
+    <!-- Inactive Min/Max/Restore: quiet frosted glass -->
+    <linearGradient id="aero-inactive" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#dce7f0" stop-opacity=".42"/>
+      <stop offset="0.48" stop-color="#a8bccd" stop-opacity=".26"/>
+      <stop offset="0.52" stop-color="#7c93a8" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#b8cad9" stop-opacity=".38"/>
+    </linearGradient>
+
+    <!-- Normal Close: muted authentic ruby brick glass -->
+    <linearGradient id="aero-close-idle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#edb5aa" stop-opacity=".95"/>
+      <stop offset="0.45" stop-color="#c96b5b" stop-opacity=".92"/>
+      <stop offset="0.50" stop-color="#9b2719" stop-opacity=".96"/>
+      <stop offset="0.85" stop-color="#b83828" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#d97562" stop-opacity=".94"/>
+    </linearGradient>
+    <!-- Hovered Close: vivid glowing Vista/7 orange-red -->
+    <linearGradient id="aero-close-hover" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd5bf" stop-opacity=".99"/>
+      <stop offset="0.44" stop-color="#f26b46" stop-opacity=".98"/>
+      <stop offset="0.50" stop-color="#cf1804" stop-opacity=".99"/>
+      <stop offset="0.82" stop-color="#ef3c16" stop-opacity=".99"/>
+      <stop offset="1" stop-color="#ffaa5c" stop-opacity=".99"/>
+    </linearGradient>
+    <!-- Pressed Close: deep crimson -->
+    <linearGradient id="aero-close-press" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d97e68" stop-opacity=".98"/>
+      <stop offset="0.45" stop-color="#a32e1a" stop-opacity=".98"/>
+      <stop offset="0.50" stop-color="#6e0e04" stop-opacity=".99"/>
+      <stop offset="0.85" stop-color="#91200f" stop-opacity=".99"/>
+      <stop offset="1" stop-color="#c4573d" stop-opacity=".98"/>
+    </linearGradient>
+    <!-- Inactive Close: soft muted rose glass -->
+    <linearGradient id="aero-close-inactive" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e3c8c3" stop-opacity=".60"/>
+      <stop offset="0.48" stop-color="#b8928c" stop-opacity=".42"/>
+      <stop offset="0.52" stop-color="#8c645e" stop-opacity=".46"/>
+      <stop offset="1" stop-color="#c2a09a" stop-opacity=".52"/>
+    </linearGradient>
+
+    <!-- Upper specular dome sheen (sharp horizontal split near mid-height, iconic Aero look) -->
+    <linearGradient id="aero-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".68"/>
+      <stop offset="0.72" stop-color="#ffffff" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity=".14"/>
+    </linearGradient>
+    <linearGradient id="aero-sheen-hover" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".58"/>
+      <stop offset="0.72" stop-color="#ffffff" stop-opacity=".20"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity=".10"/>
+    </linearGradient>
+
+    <!-- Bottom inner glow bounce -->
+    <radialGradient id="aero-glow-blue" cx="0.5" cy="1.0" r="0.65">
+      <stop offset="0" stop-color="#99f0ff" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#99f0ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aero-glow-red" cx="0.5" cy="1.0" r="0.65">
+      <stop offset="0" stop-color="#ffaa66" stop-opacity=".60"/>
+      <stop offset="1" stop-color="#ffaa66" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- White pearl glyph fill -->
+    <linearGradient id="pearl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.65" stop-color="#f7fbff"/>
+      <stop offset="1" stop-color="#d7ebfa"/>
+    </linearGradient>
+
+    <!-- Standard / Ribbon / Flat symbols (unchanged) -->
+    <g id="windows-symbols" fill-rule="evenodd">
+      <path transform="translate(23 16)" d="M-5 0H5V1H-5Z"/>
+      <path transform="translate(73 16)" d="M-5 -5H5V5H-5Z M-4 -4H4V4H-4Z"/>
+      <path transform="translate(123 16)" d="M-5 -3H3V5H-5Z M-4 -2H2V4H-4Z M-3 -4V-5H5V3H4V-4Z"/>
+      <path transform="translate(173 16)" d="M-5 -4.25L-4.25 -5L0 -.75L4.25 -5L5 -4.25L.75 0L5 4.25L4.25 5L0 .75L-4.25 5L-5 4.25L-.75 0Z"/>
+    </g>
+    <g id="ribbon-symbols" fill-rule="evenodd">
+      <path transform="translate(23 16)" d="M-5.5 -1.2H5.5L4.5 1.2H-4.5Z"/>
+      <path transform="translate(73 16)" d="M-5.6 -3.5Q-5.6 -5.3 -3.8 -5.3H3.8Q5.6 -5.3 5.6 -3.5V3.5Q5.6 5.3 3.8 5.3H-3.8Q-5.6 5.3 -5.6 3.5Z M-3.4 -3.1H3.4V3.1H-3.4Z"/>
+      <path transform="translate(123 16)" d="M-5.4 -2.4H3V5.6H-5.4Z M-3.6 -.6H1.2V3.8H-3.6Z M-2.8 -3.4V-5.2H5.4V2.8H3.8V-3.4Z"/>
+      <path transform="translate(173 16)" d="M-5.4 -5.2H-2.7L0 -1.9L2.7 -5.2H5.4L1.75 0L5.4 5.2H2.7L0 1.9L-2.7 5.2H-5.4L-1.75 0Z"/>
+    </g>
+    <g id="windows-hover" fill="#ffffff" fill-opacity=".16">
+      <rect width="46" height="32"/>
+      <rect x="50" width="46" height="32"/>
+      <rect x="100" width="46" height="32"/>
+      <rect x="150" width="46" height="32" fill="#c42b1c" fill-opacity="1"/>
+    </g>
+    <g id="ribbon-hover" fill="#ffffff" fill-opacity=".18">
+      <rect x="2" y="3" width="42" height="26" rx="5"/>
+      <rect x="52" y="3" width="42" height="26" rx="5"/>
+      <rect x="102" y="3" width="42" height="26" rx="5"/>
+      <rect x="152" y="3" width="42" height="26" rx="5" fill="#d53146" fill-opacity=".93"/>
+    </g>
+    <g id="silver-symbols">
+      <use xlink:href="#ribbon-symbols" x=".7" y="1.2" fill="#08051a" stroke="#08051a" stroke-width=".5" opacity=".64"/>
+      <use xlink:href="#ribbon-symbols" fill="url(#silver)"/>
+    </g>
+    <g id="flat-symbols">
+      <use xlink:href="#ribbon-symbols" x=".15" y=".7" fill="#08051a" stroke="#08051a" stroke-width=".5" opacity=".48"/>
+      <use xlink:href="#ribbon-symbols" fill="#ffffff"/>
+    </g>
+
+    <!-- Authentic Windows Vista/7 Aero glyphs (compact, square-ish proportions) -->
+    <!-- Cell centers: Min (14, 10), Max (46, 10), Restore (78, 10), Close (119.5, 10) -->
+    <g id="aero-glyphs" fill-rule="evenodd">
+      <!-- Minimize: crisp compact bar at lower third -->
+      <path transform="translate(14 10)" d="M-4.5 1.8H4.5V4.4H-4.5Z"/>
+      <!-- Maximize: near-square frame with thicker top titlebar edge (iconic Win7 detail) -->
+      <path transform="translate(46 10)" d="M-4.8 -4H4.8V4.2H-4.8Z M-3.2 -1.7V2.6H3.2V-1.7Z"/>
+      <!-- Restore: crisp overlapping pair of compact windows -->
+      <path transform="translate(78 10)" d="M-4.6 -1.4H2.4V4.6H-4.6Z M-3.1 .7V3.2H.9V.7Z M-1.8 -2.3V-4.6H4.8V1.4H3.3V-2.3Z"/>
+      <!-- Close: balanced crisp X with subtle horizontal weight -->
+      <path transform="translate(119.5 10)" d="M-4.9 -4.1H-2.3L0 -1.5L2.3 -4.1H4.9L1.45 0L4.9 4.1H2.3L0 1.5L-2.3 4.1H-4.9L-1.45 0Z"/>
+    </g>
+
+    <g id="aero-glyphs-styled" stroke-linejoin="round">
+      <use xlink:href="#aero-glyphs" y=".7" fill="#041022" stroke="#041022" stroke-width="1.0" opacity=".62"/>
+      <use xlink:href="#aero-glyphs" fill="url(#pearl)" stroke="#082442" stroke-width=".55"/>
+    </g>
+    <g id="aero-glyphs-dim" stroke-linejoin="round">
+      <use xlink:href="#aero-glyphs" fill="#e9f2f9" fill-opacity=".86" stroke="#1e354d" stroke-width=".45" stroke-opacity=".55"/>
+    </g>
+
+    <!-- Authentic Aero capsule shapes (28px, 28px, 28px, 47px; height 20px, 3.5px outer bottom radius) -->
+    <!-- Minimize: rounded bottom-left, square right edge -->
+    <path id="aero-min-shape" d="M.5 0H28V19.5H4Q.5 19.5 .5 16Z"/>
+    <path id="aero-min-inner" d="M1.4 .6H27.3V18.6H4.2Q1.4 18.6 1.4 15.8Z"/>
+    <path id="aero-min-sheen" d="M1.2 .5H27.5V9.2H1.2Z"/>
+
+    <!-- Middle (Maximize / Restore): square corners, thin shared seams -->
+    <path id="aero-mid-shape" d="M0 0H28V19.5H0Z"/>
+    <path id="aero-mid-inner" d="M.7 .6H27.3V18.6H.7Z"/>
+    <path id="aero-mid-sheen" d="M.5 .5H27.5V9.2H.5Z"/>
+
+    <!-- Close: square left edge, rounded bottom-right (wider 47px capsule!) -->
+    <path id="aero-close-shape" d="M0 0H46.5V16Q46.5 19.5 43 19.5H0Z"/>
+    <path id="aero-close-inner" d="M.7 .6H45.6V15.8Q45.6 18.6 42.8 18.6H.7Z"/>
+    <path id="aero-close-sheen" d="M.5 .5H45.8V9.2H.5Z"/>
+
+    <!-- Subtle drop shadows under each capsule -->
+    <g id="aero-shadows" fill="#000a18" opacity=".32">
+      <use xlink:href="#aero-min-shape" y=".9"/>
+      <use xlink:href="#aero-mid-shape" x="32" y=".9"/>
+      <use xlink:href="#aero-mid-shape" x="64" y=".9"/>
+      <use xlink:href="#aero-close-shape" x="96" y=".9"/>
+    </g>
+
+    <!-- Reusable chrome overlays (borders + specular split sheen) -->
+    <g id="aero-chrome-idle">
+      <use xlink:href="#aero-min-sheen" fill="url(#aero-sheen)"/>
+      <use xlink:href="#aero-mid-sheen" x="32" fill="url(#aero-sheen)"/>
+      <use xlink:href="#aero-mid-sheen" x="64" fill="url(#aero-sheen)"/>
+      <use xlink:href="#aero-close-sheen" x="96" fill="url(#aero-sheen)"/>
+      <use xlink:href="#aero-min-inner" fill="none" stroke="#ffffff" stroke-width=".75" stroke-opacity=".58"/>
+      <use xlink:href="#aero-mid-inner" x="32" fill="none" stroke="#ffffff" stroke-width=".75" stroke-opacity=".58"/>
+      <use xlink:href="#aero-mid-inner" x="64" fill="none" stroke="#ffffff" stroke-width=".75" stroke-opacity=".58"/>
+      <use xlink:href="#aero-close-inner" x="96" fill="none" stroke="#ffffff" stroke-width=".75" stroke-opacity=".58"/>
+      <use xlink:href="#aero-min-shape" fill="none" stroke="#081f36" stroke-width=".75" stroke-opacity=".76"/>
+      <use xlink:href="#aero-mid-shape" x="32" fill="none" stroke="#081f36" stroke-width=".65" stroke-opacity=".72"/>
+      <use xlink:href="#aero-mid-shape" x="64" fill="none" stroke="#081f36" stroke-width=".65" stroke-opacity=".72"/>
+      <use xlink:href="#aero-close-shape" x="96" fill="none" stroke="#260806" stroke-width=".75" stroke-opacity=".80"/>
+    </g>
+    <g id="aero-chrome-hover">
+      <use xlink:href="#aero-min-shape" fill="url(#aero-glow-blue)"/>
+      <use xlink:href="#aero-mid-shape" x="32" fill="url(#aero-glow-blue)"/>
+      <use xlink:href="#aero-mid-shape" x="64" fill="url(#aero-glow-blue)"/>
+      <use xlink:href="#aero-close-shape" x="96" fill="url(#aero-glow-red)"/>
+      <use xlink:href="#aero-min-sheen" fill="url(#aero-sheen-hover)"/>
+      <use xlink:href="#aero-mid-sheen" x="32" fill="url(#aero-sheen-hover)"/>
+      <use xlink:href="#aero-mid-sheen" x="64" fill="url(#aero-sheen-hover)"/>
+      <use xlink:href="#aero-close-sheen" x="96" fill="url(#aero-sheen-hover)"/>
+      <use xlink:href="#aero-min-inner" fill="none" stroke="#ffffff" stroke-width=".8" stroke-opacity=".78"/>
+      <use xlink:href="#aero-mid-inner" x="32" fill="none" stroke="#ffffff" stroke-width=".8" stroke-opacity=".78"/>
+      <use xlink:href="#aero-mid-inner" x="64" fill="none" stroke="#ffffff" stroke-width=".8" stroke-opacity=".78"/>
+      <use xlink:href="#aero-close-inner" x="96" fill="none" stroke="#fff2eb" stroke-width=".8" stroke-opacity=".82"/>
+      <use xlink:href="#aero-min-shape" fill="none" stroke="#06223d" stroke-width=".75" stroke-opacity=".84"/>
+      <use xlink:href="#aero-mid-shape" x="32" fill="none" stroke="#06223d" stroke-width=".65" stroke-opacity=".80"/>
+      <use xlink:href="#aero-mid-shape" x="64" fill="none" stroke="#06223d" stroke-width=".65" stroke-opacity=".80"/>
+      <use xlink:href="#aero-close-shape" x="96" fill="none" stroke="#360903" stroke-width=".75" stroke-opacity=".88"/>
+    </g>
+  </defs>
+
+  <!-- Row 0: Standard (46x32 cells) -->
+  <g id="standard" transform="translate(2 2)" fill="#ffffff">
+    <use xlink:href="#windows-symbols"/>
+    <use xlink:href="#windows-hover" y="36"/>
+    <use xlink:href="#windows-symbols" y="36"/>
+  </g>
+  <!-- Row 1: Ribbon (46x32 cells) -->
+  <g id="ribbon" transform="translate(2 74)">
+    <use xlink:href="#silver-symbols"/>
+    <use xlink:href="#ribbon-hover" y="36"/>
+    <use xlink:href="#silver-symbols" y="36"/>
+  </g>
+  <!-- Row 2: Flat (46x32 cells) -->
+  <g id="flat" transform="translate(2 146)">
+    <use xlink:href="#flat-symbols"/>
+    <use xlink:href="#ribbon-hover" y="36"/>
+    <use xlink:href="#flat-symbols" y="36"/>
+  </g>
+  <!-- Row 3: Aero Normal (y=218) + Hover (y=254) -->
+  <g id="aero-normal" transform="translate(2 218)">
+    <use xlink:href="#aero-shadows"/>
+    <use xlink:href="#aero-min-shape" fill="url(#aero-idle)"/>
+    <use xlink:href="#aero-mid-shape" x="32" fill="url(#aero-idle)"/>
+    <use xlink:href="#aero-mid-shape" x="64" fill="url(#aero-idle)"/>
+    <use xlink:href="#aero-close-shape" x="96" fill="url(#aero-close-idle)"/>
+    <use xlink:href="#aero-chrome-idle"/>
+    <use xlink:href="#aero-glyphs-styled"/>
+  </g>
+  <g id="aero-hover" transform="translate(2 254)">
+    <use xlink:href="#aero-shadows"/>
+    <use xlink:href="#aero-min-shape" fill="url(#aero-fill-hover)"/>
+    <use xlink:href="#aero-mid-shape" x="32" fill="url(#aero-fill-hover)"/>
+    <use xlink:href="#aero-mid-shape" x="64" fill="url(#aero-fill-hover)"/>
+    <use xlink:href="#aero-close-shape" x="96" fill="url(#aero-close-hover)"/>
+    <use xlink:href="#aero-chrome-hover"/>
+    <use xlink:href="#aero-glyphs-styled"/>
+  </g>
+  <!-- Row 4: Aero Pressed (y=290) -->
+  <g id="aero-pressed" transform="translate(2 290)">
+    <use xlink:href="#aero-shadows"/>
+    <use xlink:href="#aero-min-shape" fill="url(#aero-press)"/>
+    <use xlink:href="#aero-mid-shape" x="32" fill="url(#aero-press)"/>
+    <use xlink:href="#aero-mid-shape" x="64" fill="url(#aero-press)"/>
+    <use xlink:href="#aero-close-shape" x="96" fill="url(#aero-close-press)"/>
+    <use xlink:href="#aero-chrome-idle"/>
+    <use xlink:href="#aero-glyphs-styled" transform="translate(0 .5)"/>
+  </g>
+  <!-- Row 5: Aero Inactive (y=326) -->
+  <g id="aero-inactive" transform="translate(2 326)">
+    <use xlink:href="#aero-min-shape" fill="url(#aero-inactive)"/>
+    <use xlink:href="#aero-mid-shape" x="32" fill="url(#aero-inactive)"/>
+    <use xlink:href="#aero-mid-shape" x="64" fill="url(#aero-inactive)"/>
+    <use xlink:href="#aero-close-shape" x="96" fill="url(#aero-close-inactive)"/>
+    <use xlink:href="#aero-chrome-idle" opacity=".68"/>
+    <use xlink:href="#aero-glyphs-dim"/>
+  </g>
+</svg>

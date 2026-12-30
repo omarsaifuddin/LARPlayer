@@ -675,6 +675,10 @@ impl Provider for LocalProvider {
         Ok(())
     }
 
+    fn can_reorder_playlists(&self) -> bool {
+        true
+    }
+
     fn reorder_playlist(&self, id: &PlaylistId, from: usize, to: usize) -> Result<()> {
         anyhow::ensure!(id.source() == &self.id, "Playlist belongs to another source");
         let mut index = self.shared.index.write().unwrap();

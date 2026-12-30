@@ -1,4 +1,4 @@
-//! The Album colours backdrop on macOS, on a layer of its own beneath GPUI's view.
+//! The Default backdrop on macOS, on a layer of its own beneath GPUI's view.
 //!
 //! GPUI redraws and recomposites the whole window whenever anything changes, so the
 //! drifting washes used to redraw the entire UI at 30 fps. This view sits below the GPUI

@@ -225,6 +225,12 @@ impl Sources {
         self.persist_login(config, secret, provider)
     }
 
+    /// Computes the final unique [`SourceId`] a newly added source would receive, so a
+    /// provider constructed and verified on a background thread already targets its final id.
+    pub fn unique_source_id(&self, kind: SourceKind, server: &str, user: &str) -> SourceId {
+        SourceConfig::unique_id(kind, server, user, &self.config.sources)
+    }
+
     /// The browser/device flow has already checked the account on a worker.
     /// Only the UI owning the live attempt may call this commit step.
     pub fn accept_login(&mut self, mut config: SourceConfig, secret: String) -> Result<()> {
@@ -234,6 +240,20 @@ impl Sources {
             anyhow::ensure!(config.secret()? == secret, "Could not verify Spotify credentials");
         }
         let provider = build_provider(&config, &secret)?;
+        self.persist_login(config, &secret, provider)?;
+        Ok(())
+    }
+
+    /// Commits a login whose [`Provider`] was already constructed and verified on a worker,
+    /// avoiding a second provider instance (and duplicate cookie rotation for YouTube Music).
+    pub fn accept_verified_login(
+        &mut self,
+        config: SourceConfig,
+        secret: String,
+        provider: Arc<dyn Provider>,
+    ) -> Result<()> {
+        debug_assert_eq!(provider.id(), &config.id);
+        debug_assert_eq!(provider.kind(), config.kind);
         self.persist_login(config, &secret, provider)?;
         Ok(())
     }
@@ -253,12 +273,14 @@ impl Sources {
         Ok(provider)
     }
 
-    /// Updates an existing YouTube Music source to point at another channel under the same login.
-    pub fn switch_youtube_channel(
+    /// Updates an existing YouTube Music source to point at another channel under the same
+    /// login, reusing the already verified [`Provider`] instance.
+    pub fn switch_youtube_channel_with(
         &mut self,
         id: &SourceId,
         label: String,
         secret: String,
+        provider: Arc<dyn Provider>,
     ) -> Result<()> {
         let mut config = self
             .config
@@ -270,7 +292,7 @@ impl Sources {
             "Only YouTube Music sources can switch channels"
         );
         config.label = Some(label);
-        let provider = build_provider(&config, &secret)?;
+        debug_assert_eq!(provider.id(), &config.id);
         self.persist_login(config, &secret, provider)?;
         Ok(())
     }
@@ -353,6 +375,9 @@ pub fn build_provider(config: &SourceConfig, secret: &str) -> Result<Arc<dyn Pro
         SourceKind::Spotify => Ok(Arc::new(SpotifyProvider::new(config)?)),
         SourceKind::Local => Ok(Arc::new(LocalProvider::new(config)?)),
         SourceKind::YouTube => Ok(Arc::new(crate::youtube::YouTubeProvider::new(
+            config, secret,
+        )?)),
+        SourceKind::AppleMusic => Ok(Arc::new(crate::apple::AppleMusicProvider::new(
             config, secret,
         )?)),
     }

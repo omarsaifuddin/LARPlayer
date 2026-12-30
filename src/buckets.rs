@@ -437,7 +437,6 @@ impl BucketsStore {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub fn reorder(&mut self, id: &str, from: usize, to: usize) -> Result<()> {
         let bucket = self.get_mut(id).context("Bucket playlist not found")?;
         ensure!(

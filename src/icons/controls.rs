@@ -1,7 +1,7 @@
 //! The hearts and the shelves' arrows, drawn in VectorCraft (`assets/icons`), a set for each
-//! theme: the sidebar's line work for album colours, coloured glass for Aero, solid shapes
-//! for Ribbon. Shuffle and repeat are album colours' only: the other two themes have `Glyph`s.
-use super::{Key, cached, flat_ribbon, padded, ribbon_svg, turned};
+//! theme: the sidebar's line work for Default, coloured glass for Aero, solid shapes
+//! for Ribbon. Shuffle and repeat are Default's only: the other two themes have `Glyph`s.
+use super::{Key, cached, flat_ribbon, light_icons, padded, ribbon_svg, turned};
 use crate::config::Theme;
 use gpui::{Hsla, Image, ImageFormat, RenderImage, Rgba};
 use resvg::{tiny_skia, usvg};
@@ -49,7 +49,7 @@ impl Control {
     }
 
     /// The icon `side` device pixels square. `tint` is the theme's colour: Aero's glass takes
-    /// its hue, as the sliders do, and in album colours a liked heart, shuffle and repeat are all of it. Ribbon's
+    /// its hue, as the sliders do, and in Default a liked heart, shuffle and repeat are all of it. Ribbon's
     /// have a finish of their own (`ribbon_svg`).
     pub fn image(self, theme: Theme, side: u32, tint: Hsla) -> Arc<RenderImage> {
         let colour = self.colour(theme, tint);
@@ -96,8 +96,8 @@ impl Control {
                 let c = Rgba::from(tint);
                 [c.r, c.g, c.b].map(|v| (v * 255.).round() as u16)
             }
+            (Theme::Album, _) => [light_icons() as u16, 0, 0],
             (Theme::Xrb, _) => [flat_ribbon() as u16, 0, 0],
-            _ => [0; 3],
         }
     }
 
@@ -116,6 +116,7 @@ impl Control {
             let [r, g, b] = match (theme, self) {
                 (Theme::Aero, _) => turned([p.red(), p.green(), p.blue()], colour[0]),
                 (Theme::Album, _) if self.one_colour() => colour.map(|v| v as u8),
+                (Theme::Album, _) if colour[0] == 1 => [0x1c, 0x1c, 0x20],
                 _ => [p.red(), p.green(), p.blue()],
             };
             image::Rgba([r, g, b, p.alpha()])

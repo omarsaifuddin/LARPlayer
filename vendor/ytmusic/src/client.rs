@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -143,6 +143,9 @@ struct Authed {
     http: reqwest::Client,
     cookies: Arc<CookieStoreMutex>,
     file: Option<PathBuf>,
+    /// The SAPISID this session last wrote to `file` (or loaded from it), so a late response
+    /// finishing after sign-out or re-sign-in cannot overwrite another session's cookie file.
+    kept: Mutex<Option<String>>,
 }
 
 impl YtMusic {
@@ -159,6 +162,7 @@ impl YtMusic {
                 http,
                 cookies: store,
                 file: None,
+                kept: Mutex::new(None),
             }),
             ..Self::anonymous()
         }
@@ -217,7 +221,9 @@ impl YtMusic {
             return self;
         };
         if let Some(loaded) = load(&path) {
+            let sid = sapisid(&loaded).unwrap_or_default();
             *authed.store() = loaded;
+            *authed.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(sid);
         }
         authed.file = Some(path);
         self
@@ -794,19 +800,26 @@ impl Authed {
     }
 
     /// Serializes and replaces the cookie file under one lock so older snapshots cannot finish last.
-    /// Failures are logged and leave the cookies in memory.
+    /// Failures are logged and leave the cookies in memory. A request that ends after a sign-out
+    /// writes nothing, since the file is gone by then or belongs to the next account.
     fn save(&self) {
         let Some(path) = &self.file else {
             return;
         };
         let store = self.store();
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.as_deref().is_some_and(|kept| !holds(path, kept)) {
+            log::debug!("ytmusic: the cookie file is no longer this session's, leaving it");
+            return;
+        }
         let mut body = Vec::new();
         if let Err(error) = cookie_store::serde::json::save(&store, &mut body) {
             log::warn!("ytmusic: cannot encode the cookies: {error}");
             return;
         }
-        if let Err(error) = write_private(path, &body) {
-            log::warn!("ytmusic: cannot save the cookies: {error:#}");
+        match write_private(path, &body) {
+            Ok(()) => *kept = Some(sapisid(&store).unwrap_or_default()),
+            Err(error) => log::warn!("ytmusic: cannot save the cookies: {error:#}"),
         }
     }
 }
@@ -852,6 +865,12 @@ fn sapisid(store: &CookieStore) -> Option<String> {
 
 fn origin() -> reqwest::Url {
     reqwest::Url::parse(COOKIE_ORIGIN).expect("a valid origin")
+}
+
+/// Whether the cookie file at `path` still belongs to the session whose SAPISID is `kept`. A file
+/// that does not read counts, so the session can replace it.
+fn holds(path: &Path, kept: &str) -> bool {
+    path.exists() && load(path).is_none_or(|stored| sapisid(&stored).unwrap_or_default() == kept)
 }
 
 fn load(path: &Path) -> Option<CookieStore> {

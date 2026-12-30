@@ -943,6 +943,10 @@ impl Provider for TidalProvider {
         library::remove_playlist_entry(self, id, row)
     }
 
+    fn can_reorder_playlists(&self) -> bool {
+        true
+    }
+
     fn reorder_playlist(
         &self,
         id: &crate::provider::PlaylistId,

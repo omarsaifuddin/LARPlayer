@@ -1,7 +1,7 @@
-//! Album colours' 24-point navigation paths laid out in VectorCraft, Aero's set of tinted glass
+//! Default's 24-point navigation paths laid out in VectorCraft, Aero's set of tinted glass
 //! (`assets/icons/aero`) and Ribbon's of solid shapes (`assets/icons/ribbon`). Rasterize once per size and theme, independent of
 //! the continuously changing backdrop colour.
-use super::{AERO_HUE, Key, cached, flat_ribbon, padded, ribbon_svg, turned};
+use super::{AERO_HUE, Key, cached, flat_ribbon, light_icons, padded, ribbon_svg, turned};
 use crate::config::Theme;
 use gpui::{Image, ImageFormat, RenderImage};
 use resvg::{tiny_skia, usvg};
@@ -129,7 +129,7 @@ impl Nav {
             // In steps too small to see, so every album doesn't leave a set of its own behind.
             Theme::Aero => AERO_HUE.load(Ordering::Relaxed) / 4 * 4,
             Theme::Xrb => flat_ribbon() as u16,
-            Theme::Album => 0,
+            Theme::Album => light_icons() as u16,
         };
         cached(Key::Navigation(self, theme, side, look), || {
             let pixels = self.pixels(theme, side, look);
@@ -161,7 +161,8 @@ impl Nav {
             Theme::Xrb => ribbon_svg(self.drawn(false), look == 1),
             Theme::Album => format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-                <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="#e5e4f1" stroke-width="1.85" d="{}"/></svg>"##,
+                <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="{}" stroke-width="1.85" d="{}"/></svg>"##,
+                if look == 1 { "#1c1c20" } else { "#e5e4f1" },
                 self.path()
             ),
         };

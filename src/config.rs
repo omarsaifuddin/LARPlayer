@@ -984,6 +984,11 @@ pub struct Settings {
     /// A .ttf/.otf/.ttc registered at launch, for a font that isn't installed.
     pub font_file: String,
     pub theme: Theme,
+    #[serde(default)]
+    pub default_look: DefaultLook,
+    /// Use Ribbon or Aero caption buttons when their theme is selected.
+    #[cfg(windows)]
+    pub themed_window_controls: bool,
     pub xrb: XrbLook,
     pub aero: AeroLook,
     #[serde(default)]
@@ -1090,7 +1095,7 @@ pub struct XrbLook {
     /// How tall the sheet fans out.
     pub height: f32,
     /// Wash the colour's analogous colours over the gradient (the album's, the user's own or
-    /// the month's), as the album colours theme does.
+    /// the month's), as the Default theme does.
     pub harmony: bool,
     /// Use the display's refresh rate above the usual cap (60 fps on macOS, 45 elsewhere).
     pub full_rate: bool,
@@ -1224,11 +1229,46 @@ impl Default for ParticlesLook {
     }
 }
 
+/// Appearance of the Default theme's backdrop and UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DefaultTone {
+    /// Adapts to the album cover (or custom hue when unlocked).
+    #[default]
+    Adaptive,
+    /// Fixed neutral dark grey, ignoring album colours.
+    Dark,
+    /// Fixed neutral light grey, ignoring album colours.
+    Light,
+}
+
+/// The Default theme's look.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DefaultLook {
+    /// Adaptive colours, or fixed neutral Dark / Light grey.
+    pub tone: DefaultTone,
+    /// When `true`, Adaptive follows the album's colours; when `false`, uses `hue`.
+    pub adaptive_colour: bool,
+    /// Custom hue (0..1) used when `tone == Adaptive && !adaptive_colour`.
+    pub hue: f32,
+}
+
+impl Default for DefaultLook {
+    fn default() -> Self {
+        Self {
+            tone: DefaultTone::Adaptive,
+            adaptive_colour: true,
+            hue: 0.62,
+        }
+    }
+}
+
 /// What the window is painted with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Theme {
-    /// The album's colours washing in from the sides.
+    /// Default theme: adaptive album/custom washes, or static Dark/Light grey.
     #[default]
+    #[serde(alias = "Default")]
     Album,
     /// The ribbon: a wave inspired by the PS3's XMB, in the album's hue.
     #[serde(alias = "Xmb")]
@@ -1254,6 +1294,9 @@ impl Default for Settings {
             font: crate::ui::DEFAULT_FONT.into(),
             font_file: String::new(),
             theme: Theme::Album,
+            default_look: DefaultLook::default(),
+            #[cfg(windows)]
+            themed_window_controls: true,
             xrb: XrbLook::default(),
             aero: AeroLook::default(),
             particles: ParticlesLook::default(),

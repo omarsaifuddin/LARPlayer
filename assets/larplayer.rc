@@ -1,6 +1,6 @@
 // The app icon. GPUI gives the window icon resource 1, and Explorer shows the first.
 1 ICON "larplayer.ico"
-// The window's icon under each theme (ui::theme_icon): Aero, XRB, album colours.
+// The window's icon under each theme (ui::theme_icon): Aero, XRB, Default.
 2 ICON "larplayer-aero.ico"
 3 ICON "larplayer-xrb.ico"
 4 ICON "larplayer-mono.ico"

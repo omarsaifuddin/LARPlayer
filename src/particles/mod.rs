@@ -37,6 +37,7 @@ pub struct FrameUniforms {
     pub bass: f32,
     pub mid: f32,
     pub treble: f32,
+    pub light_mode: bool,
     pub count: u32,
     pub bursts: [[f32; 4]; MAX_BURSTS],
 }
@@ -178,6 +179,7 @@ impl State {
         &mut self,
         look: ParticlesLook,
         (target_hue, target_sat): (f32, f32),
+        light_mode: bool,
         tap: Option<&AudioTap>,
         moving: bool,
         viewport: (f32, f32),
@@ -244,6 +246,7 @@ impl State {
             bass: self.analyzer.bass,
             mid: self.analyzer.mid,
             treble: self.analyzer.treble,
+            light_mode,
             count,
             bursts,
         }
