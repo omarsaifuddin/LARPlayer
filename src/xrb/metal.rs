@@ -7,7 +7,6 @@ pub struct Frame {
     size: [usize; 2],
     t: f32,
     look: XrbLook,
-    sparkles: f32,
 }
 
 /// The CPU's share of a frame: the heights. The GPU evaluates the mesh (`gpu`).
@@ -15,13 +14,18 @@ pub fn draw_frame(wave: &mut Wave, t: f32, look: XrbLook, size: (usize, usize)) 
     if size.0 == 0 || size.1 == 0 {
         return None;
     }
-    Some(Frame { heights: gpu::heights(wave, t, look), size: [size.0, size.1], t, look, sparkles: look.sparkles })
+    Some(Frame {
+        heights: gpu::heights(wave, t, look),
+        size: [size.0, size.1],
+        t,
+        look,
+    })
 }
 
 #[derive(Default)]
 pub struct Shown {
     gpu: Option<gpu::GpuWave>,
-    current: Option<(Arc<Snapshot>, f32, f32)>,
+    current: Option<(Arc<Snapshot>, f32, XrbLook)>,
 }
 impl Shown {
     fn update(&mut self, frame: Frame) -> anyhow::Result<()> {
@@ -30,7 +34,7 @@ impl Shown {
         }
         let size = frame.size.map(|v| v as u32);
         let snapshot = self.gpu.as_mut().unwrap().frame_from(frame.heights, frame.t, frame.look, size)?;
-        self.current = Some((snapshot, frame.t, frame.sparkles));
+        self.current = Some((snapshot, frame.t, frame.look));
         Ok(())
     }
     pub fn put(&mut self, frame: Frame) {
@@ -38,12 +42,12 @@ impl Shown {
             eprintln!("XRB wave: {e:#}");
         }
     }
-    pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<(f32, f32)> {
-        let (frame, t, sparkles) = self.current.as_ref()?;
+    pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<(f32, XrbLook)> {
+        let (frame, t, look) = self.current.as_ref()?;
         if let Err(e) = frame.paint(window, bounds) {
             eprintln!("XRB wave: {e:#}");
         }
-        Some((*t, *sparkles))
+        Some((*t, *look))
     }
 }
 

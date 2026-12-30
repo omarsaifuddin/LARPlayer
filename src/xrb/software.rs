@@ -6,7 +6,7 @@ pub struct Frame {
     pixels: image::RgbaImage,
     size: (usize, usize),
     t: f32,
-    sparkles: f32,
+    look: XrbLook,
 }
 
 /// Device pixels across to each column of the drawn sheet. The sheet only changes
@@ -25,7 +25,7 @@ pub fn draw_frame(wave: &mut Wave, t: f32, look: XrbLook, size: (usize, usize)) 
         pixels: pad_sides(&pixels),
         size,
         t,
-        sparkles: look.sparkles,
+        look,
     })
 }
 
@@ -42,7 +42,7 @@ fn pad_sides(pixels: &image::RgbaImage) -> image::RgbaImage {
 #[derive(Default)]
 pub struct Shown {
     pending: Option<Frame>,
-    image: Option<(Arc<RenderImage>, usize, (usize, usize), f32, f32)>,
+    image: Option<(Arc<RenderImage>, usize, (usize, usize), f32, XrbLook)>,
 }
 
 impl Shown {
@@ -51,18 +51,18 @@ impl Shown {
     }
 }
 impl Shown {
-    pub(super) fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<(f32, f32)> {
+    pub(super) fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<(f32, XrbLook)> {
         let w = f32::from(bounds.size.width);
         if let Some(frame) = self.pending.take() {
             let image = Arc::new(RenderImage::new([image::Frame::new(frame.pixels)]));
-            if let Some((old, ..)) = self.image.replace((image, frame.first, frame.size, frame.t, frame.sparkles)) {
+            if let Some((old, ..)) = self.image.replace((image, frame.first, frame.size, frame.t, frame.look)) {
                 window.drop_image(old).ok();
             }
         }
-        let Some((image, first, _, t, sparkles)) = &self.image else {
+        let Some((image, first, _, t, look)) = &self.image else {
             return None;
         };
-        let (t, sparkles) = (*t, *sparkles);
+        let (t, look) = (*t, *look);
         // Stretched across to the window, its padding columns just outside it; down, one
         // texel to a device pixel, so filtering never reaches past its top or bottom (GPUI
         // packs images into an atlas with no gap between them).
@@ -77,6 +77,6 @@ impl Shown {
             .paint_image(image_bounds, image_bounds, Corners::default(), image.clone(), 0, false)
             .ok();
 
-        Some((t, sparkles))
+        Some((t, look))
     }
 }

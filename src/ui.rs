@@ -1881,6 +1881,8 @@ struct Main {
     /// Now Playing's divider while it's dragged: where the drag started (window x) and the
     /// song column's width then.
     split_drag: Option<(f32, f32)>,
+    /// Last user scroll/drag timestamp per overlay scrollbar id so inactive thumbs auto-hide.
+    scroll_active: HashMap<&'static str, Instant>,
     /// Now Playing's song column as last laid out: its height, and the cover and song's.
     np_heights: Rc<Cell<(f32, f32)>>,
     visualizer_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -2112,6 +2114,7 @@ impl Main {
             lyrics_scroll: gpui::ScrollHandle::new(),
             lyrics_motion: LyricsMotion::default(),
             split_drag: None,
+            scroll_active: HashMap::new(),
             np_heights: Rc::default(),
             visualizer_bounds: Rc::default(),
             particles: Rc::new(std::cell::RefCell::new(crate::particles::State::new(
@@ -7226,6 +7229,27 @@ impl Main {
             })
             .when(self.settings.theme == Theme::Xrb, |d| {
                 let bounds = &pane.xrb_sliders;
+                #[cfg(not(target_os = "macos"))]
+                let d = d.child(div().flex().gap_2().children(
+                    [
+                        (config::XrbStyle::Ribbon, "Modern"),
+                        (config::XrbStyle::Classic, "Classic"),
+                    ]
+                    .map(|(style, label)| {
+                        button(
+                            label,
+                            label,
+                            cx.listener(move |this, _, _, cx| {
+                                this.settings.xrb.style = style;
+                                this.save_settings(cx);
+                                cx.notify();
+                            }),
+                        )
+                        .when(self.settings.xrb.style == style, |d| {
+                            d.bg(glass_hover()).text_color(self.accent)
+                        })
+                    }),
+                ));
                 d.child(self.look_slider(
                     "xrb-glow",
                     "Fold glow",
@@ -10437,6 +10461,38 @@ impl Main {
             .into_any_element()
     }
 
+    fn mark_scroll_active(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        const HOLD_FOR: Duration = Duration::from_millis(1200);
+        const FADE_OUT: Duration = Duration::from_millis(280);
+        let now = Instant::now();
+        self.scroll_active.insert(id, now);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD_FOR).await;
+            loop {
+                let mut done = false;
+                let ok = this
+                    .update(cx, |this, cx| {
+                        if this.scroll_active.get(id) != Some(&now) {
+                            done = true;
+                            return;
+                        }
+                        if now.elapsed() >= HOLD_FOR + FADE_OUT {
+                            this.scroll_active.remove(id);
+                            done = true;
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !ok || done {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn scrollbar_overlay(
         &self,
         id: &'static str,
@@ -10457,6 +10513,42 @@ impl Main {
         let travel = (track_h - thumb_h).max(px(0.));
         let frac = (-offset.y / max_y).clamp(0., 1.);
         let thumb_top = pad + travel * frac;
+        let opacity = match self.scroll_active.get(id) {
+            Some(at) => {
+                let elapsed = at.elapsed().as_secs_f32();
+                if elapsed <= 1.2 {
+                    1.0
+                } else {
+                    let t = ((elapsed - 1.2) / 0.28).clamp(0., 1.);
+                    (1. - t) * (1. - t)
+                }
+            }
+            None => 0.0,
+        };
+        let thumb_bg = if light() {
+            gpui::Rgba { r: 0., g: 0., b: 0., a: (0x48 as f32 / 255.) * opacity }
+        } else {
+            gpui::Rgba { r: 1., g: 1., b: 1., a: (0x48 as f32 / 255.) * opacity }
+        };
+        let thumb_hover = if light() {
+            rgba(0x00000080)
+        } else {
+            rgba(0xffffff80)
+        };
+        let entity = cx.entity().clone();
+        let wheel_watcher = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let entity = entity.clone();
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture && bounds.contains(&ev.position) {
+                        entity.update(cx, |this, cx| this.mark_scroll_active(id, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
         div()
             .id(id)
             .absolute()
@@ -10465,10 +10557,12 @@ impl Main {
             .bottom_0()
             .w(px(12.))
             .cursor_pointer()
+            .child(wheel_watcher)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    this.mark_scroll_active(id, cx);
                     let click_y = e.position.y - bounds.origin.y - pad;
                     let thumb_y = travel * frac;
                     let grab_offset = if click_y >= thumb_y && click_y <= thumb_y + thumb_h {
@@ -10483,14 +10577,14 @@ impl Main {
                         thumb_h * 0.5
                     };
                     let handle = handle.clone();
-                    this.drag = Some(Rc::new(move |_, pos, cx| {
+                    this.drag = Some(Rc::new(move |this, pos, cx| {
                         let new_frac = if travel > px(0.) {
                             ((pos.y - bounds.origin.y - pad - grab_offset) / travel).clamp(0., 1.)
                         } else {
                             0.
                         };
                         handle.set_offset(point(offset.x, -max_y * new_frac));
-                        cx.notify();
+                        this.mark_scroll_active(id, cx);
                     }));
                     cx.notify();
                 }),
@@ -10503,8 +10597,8 @@ impl Main {
                     .w(px(6.))
                     .h(thumb_h)
                     .rounded_full()
-                    .bg(rgba(0xffffff48))
-                    .hover(|s| s.bg(rgba(0xffffff80))),
+                    .bg(thumb_bg)
+                    .hover(|s| s.bg(thumb_hover)),
             )
             .into_any_element()
     }
@@ -12712,9 +12806,9 @@ impl Shell {
         }
         if self.native_wave.as_ref().is_none_or(|l| !l.current()) {
             self.native_wave = None;
-            self.native_wave = Some(xrb::native::Layer::new(window, size)?);
+            self.native_wave = Some(xrb::native::Layer::new(window, size, look.style)?);
         }
-        self.native_wave.as_mut().unwrap().resize(size)?;
+        self.native_wave.as_mut().unwrap().resize(size, look.style)?;
         let now = Instant::now();
         let due = changed
             || self.xrb_native.t < 1.
@@ -12726,14 +12820,14 @@ impl Shell {
             let (gradient, layers, to, _) = self.xrb_native_step(cx);
             self.xrb_native.last_bake = Some(now);
             self.xrb_native.current = look.harmony.then_some(to);
-            palette::xrb_backdrop_image(gradient, &layers, logical, backdrop_texels(logical), false)
+            palette::xrb_backdrop_image(gradient, look.style, &layers, logical, backdrop_texels(logical), false)
         });
         self.native_look = Some(look);
         let mut wave = self.wave.lock().unwrap_or_else(|e| e.into_inner());
         self.native_wave
             .as_mut()
             .unwrap()
-            .draw(&mut wave, self.wave_t, look, bg)
+            .draw(&mut wave, self.wave_t, look, window.scale_factor(), bg)
     }
 
     #[cfg(windows)]
@@ -13070,7 +13164,7 @@ impl Shell {
         if !due {
             return;
         }
-        let image = palette::xrb_backdrop_image(gradient, &layers, (w, h), size, false);
+        let image = palette::xrb_backdrop_image(gradient, self.main.read(cx).settings.xrb.style, &layers, (w, h), size, false);
         let Some(layer) = self.xrb_layer.as_mut() else {
             return;
         };
@@ -13101,7 +13195,7 @@ impl Shell {
             return;
         }
         let device = window.scale_factor();
-        let sparkle_vertices = xrb::sparkle_vertices(t, look.sparkles, w, h, device);
+        let sparkle_vertices = xrb::sparkle_vertices(t, look, w, h);
         let mut wave = self.wave.lock().unwrap_or_else(|e| e.into_inner());
         let params = xrb::prepare_frame(&mut wave, t, look);
         let heights = xrb::heights(&wave);
@@ -13335,7 +13429,7 @@ impl Render for Shell {
                                     bounds,
                                     gpui::linear_gradient(
                                         180.,
-                                        gpui::linear_color_stop(top, 0.),
+                                        gpui::linear_color_stop(top, if look.style.is_classic() { 0.45 } else { 0. }),
                                         gpui::linear_color_stop(bottom, 1.),
                                     ),
                                 ));

@@ -242,7 +242,14 @@ fn tri_dither(x: u32, y: u32) -> f32 {
 /// With `dither`, each texel takes an ordered dither against banding; without it the
 /// image is meant to be stretched and dithered per screen pixel where it's drawn (dithered
 /// texels stretched over many pixels show as a coarse checkerboard).
-pub fn xrb_backdrop_image(gradient: (Rgba, Rgba), layers: &[(Scene, f32)], window: (f32, f32), size: (u32, u32), dither: bool) -> image::RgbaImage {
+pub fn xrb_backdrop_image(
+    gradient: (Rgba, Rgba),
+    style: crate::config::XrbStyle,
+    layers: &[(Scene, f32)],
+    window: (f32, f32),
+    size: (u32, u32),
+    dither: bool,
+) -> image::RgbaImage {
     let (top, bottom) = gradient;
     let prepared: Vec<_> = layers
         .iter()
@@ -251,6 +258,8 @@ pub fn xrb_backdrop_image(gradient: (Rgba, Rgba), layers: &[(Scene, f32)], windo
         .collect();
     image::RgbaImage::from_fn(size.0, size.1, |x, y| {
         let ((px, py), down) = sample_window((x, y), window, size, 0);
+        // Classic keeps the menu area dark and concentrates the light at the foot.
+        let down = if style.is_classic() { 0.13 * down + 0.87 * down.powi(4) } else { down };
         let mut c = [
             top.r + (bottom.r - top.r) * down,
             top.g + (bottom.g - top.g) * down,
@@ -478,7 +487,8 @@ mod tests {
     fn xrb_backdrop_bakes_the_gradient_with_layered_washes() {
         let red = Rgba { r: 1., g: 0., b: 0., a: 1. };
         let blue = Rgba { r: 0., g: 0., b: 1., a: 1. };
-        let plain = xrb_backdrop_image((red, blue), &[], (40., 100.), (2, 10), true);
+        let style = crate::config::XrbStyle::Ribbon;
+        let plain = xrb_backdrop_image((red, blue), style, &[], (40., 100.), (2, 10), true);
         assert_eq!(plain.dimensions(), (2, 10));
         assert!(plain.pixels().all(|p| p[3] == 255), "opaque");
         let near = |a: u8, b: f32| (a as f32 / 255. - b).abs() < 0.05;
@@ -492,13 +502,13 @@ mod tests {
             *wash = Wash { angle: 90., reach: 0.5, color: Rgba { r: 1., g: 1., b: 1., a: if i == 0 { 0.6 } else { 0. } } };
         }
         // Window 100 wide: the left texel centre sits a quarter in, the right three quarters.
-        let with = xrb_backdrop_image((red, blue), &[(s, 1.)], (100., 100.), (2, 10), true);
-        let faded = xrb_backdrop_image((red, blue), &[(s, 0.)], (100., 100.), (2, 10), true);
+        let with = xrb_backdrop_image((red, blue), style, &[(s, 1.)], (100., 100.), (2, 10), true);
+        let faded = xrb_backdrop_image((red, blue), style, &[(s, 0.)], (100., 100.), (2, 10), true);
         assert_eq!(faded.as_raw(), plain.as_raw(), "opacity 0 changes nothing");
         let left = with.get_pixel(0, 5);
         let right = with.get_pixel(1, 5);
         assert!(left[1] > right[1], "the wash starts at the left and fades right: {left:?} {right:?}");
-        let half = xrb_backdrop_image((red, blue), &[(s, 0.5)], (100., 100.), (2, 10), true);
+        let half = xrb_backdrop_image((red, blue), style, &[(s, 0.5)], (100., 100.), (2, 10), true);
         let h = half.get_pixel(0, 5);
         assert!(left[1] > h[1] && h[1] > right[1], "half opacity lands in between: {left:?} {h:?} {right:?}");
     }

@@ -1,6 +1,7 @@
 //! A separately presented XRB layer. Reuse the reference spline and vertex
 //! lighting, but send only mesh vertices to D3D11 instead of a raster image.
 use super::{GRID, PARTICLES, Wave, XrbLook, sheet, sparkle_vertices};
+use crate::config::XrbStyle;
 use crate::liquid_glass::d3d11 as d3d;
 use anyhow::{Context, Result, ensure};
 use gpui_renderer_d3d11::external;
@@ -35,8 +36,7 @@ float4 bg_only(Vertex v) : SV_Target {
     c.rgb += (bayer(uint2(v.pos.xy)) - 7.5) / 255. / 8.;
     return c;
 }
-float4 wave_out(Vertex v) : SV_Target {
-    float2 uv = v.light.yz;
+float filtered_light(float2 uv) {
     float2 p = fwidth(uv);
     float2 d = float2(0.75, 0.75) * p;
     float c = coverage.Sample(linearSampler, uv);
@@ -49,12 +49,39 @@ float4 wave_out(Vertex v) : SV_Target {
                       + coverage.Sample(linearSampler, uv - d)
                       + coverage.Sample(linearSampler, uv + float2(d.x, -d.y))
                       + coverage.Sample(linearSampler, uv + float2(-d.x, d.y)));
-    return float4(a, a, a, a);
+    return a;
+}
+float4 wave_out(Vertex v) : SV_Target {
+    return filtered_light(v.light.yz).xxxx;
+}
+float4 glass_out(Vertex v) : SV_Target {
+    float2 uv = v.light.yz;
+    float a = filtered_light(uv);
+    // Sample across the fold to bend the underlying colour in opposite
+    // directions on either side. The mask covers only a strip of the window.
+    float2 stepUV = fwidth(uv) * 3;
+    float2 slope = float2(
+        coverage.Sample(linearSampler, uv + float2(stepUV.x, 0)) -
+        coverage.Sample(linearSampler, uv - float2(stepUV.x, 0)),
+        coverage.Sample(linearSampler, uv + float2(0, stepUV.y)) -
+        coverage.Sample(linearSampler, uv - float2(0, stepUV.y)));
+    float2 windowUV = float2(uv.x, 2 * v.light.x);
+    float3 transmitted = washes.Sample(linearSampler, windowUV + clamp(slope * 0.64, -0.12, 0.12)).rgb;
+    // Premultiplied glass. Leave the original backdrop visible through the
+    // faces and mix in the displaced backdrop only around a reflection.
+    float weight = saturate(6 * a) * (1 - a);
+    return float4(a + weight * transmitted, a + weight);
 }
 float4 wave(Vertex v) : SV_Target { return float4(1, 1, 1, v.light.x); }
 float4 sparkle(Vertex v) : SV_Target {
     clip(1 - dot(v.light.yz, v.light.yz));
     return float4(1, 1, 1, v.light.x);
+}
+float4 glass_sparkle(Vertex v) : SV_Target {
+    float2 uv = abs(v.light.yz);
+    float core = exp2(-11 * dot(uv, uv));
+    float rays = exp2(-22 * min(uv.x, uv.y) - 4 * max(uv.x, uv.y));
+    return float4(1, 1, 1, saturate(v.light.x * (core * 1.7 + rays)));
 }
 "#;
 
@@ -131,7 +158,7 @@ pub struct Layer {
     mask: Mask,
     pub size: (u32, u32),
     buffer_size: (u32, u32),
-    band_y: i32,
+    overlay_size: (u32, u32),
     band_h: u32,
     bg: Option<((u32, u32), d3d::Target)>,
     vs: ID3D11VertexShader,
@@ -139,7 +166,9 @@ pub struct Layer {
     bg_ps: ID3D11PixelShader,
     wave_ps: ID3D11PixelShader,
     wave_out_ps: ID3D11PixelShader,
+    glass_out_ps: ID3D11PixelShader,
     sparkle: ID3D11PixelShader,
+    glass_sparkle: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
     blend: ID3D11BlendState,
@@ -170,6 +199,16 @@ fn mask_width(width: u32) -> u32 {
 /// The height of the strip the wave is drawn in.
 fn band((_, h): (u32, u32)) -> u32 {
     ((h * 11) / 20).max(1)
+}
+
+// Only the final overlay needs room for Classic's free-floating sparkles.
+// Both styles still resolve and shade the glass in the smaller wave strip.
+fn overlay_extent(buffer: (u32, u32), style: XrbStyle) -> (u32, u32) {
+    if style.is_classic() {
+        buffer
+    } else {
+        (buffer.0, band(buffer))
+    }
 }
 
 fn mask(device: &ID3D11Device, chain: &IDXGISwapChain1, (w, band_h): (u32, u32)) -> Result<Mask> {
@@ -209,17 +248,21 @@ fn mask(device: &ID3D11Device, chain: &IDXGISwapChain1, (w, band_h): (u32, u32))
 
 impl Layer {
     /// Fits both chains to the window. `draw` must follow: what's on screen stays until then.
-    pub fn resize(&mut self, size: (u32, u32)) -> Result<()> {
-        if self.size == size {
+    pub fn resize(&mut self, size: (u32, u32), style: XrbStyle) -> Result<()> {
+        let buffer = extent(size);
+        let overlay = overlay_extent(buffer, style);
+        if self.size == size && self.overlay_size == overlay {
             return Ok(());
         }
-        let buffer = extent(size);
+        if self.overlay_size != overlay {
+            d3d::resize_output(&self.device, &self.chain, &mut self.output, overlay)?;
+            self.overlay_size = overlay;
+        }
         if self.buffer_size != buffer {
             // In place, never as new chains: the backdrop would be missing until its new chain
             // showed, and a wave over the one it replaces is twice as bright.
             let strip = (buffer.0, band(buffer));
             d3d::resize_output(&self.device, &self.bg_chain, &mut self.bg_output, buffer)?;
-            d3d::resize_output(&self.device, &self.chain, &mut self.output, strip)?;
             self.mask = mask(&self.device, &self.chain, strip)?;
             self.buffer_size = buffer;
             self.band_h = strip.1;
@@ -235,7 +278,7 @@ impl Layer {
         external::device().is_some_and(|(_, _, g)| g == self.generation)
     }
 
-    pub fn new(window: &gpui::Window, size: (u32, u32)) -> Result<Self> {
+    pub fn new(window: &gpui::Window, size: (u32, u32), style: XrbStyle) -> Result<Self> {
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw()
         else {
             anyhow::bail!("missing HWND")
@@ -249,7 +292,8 @@ impl Layer {
             let buffer = extent(size);
             let band_h = band(buffer);
             let (bg_chain, bg_output) = d3d::make_output(&device, buffer)?;
-            let (chain, output) = d3d::make_output(&device, (buffer.0, band_h))?;
+            let overlay_size = overlay_extent(buffer, style);
+            let (chain, output) = d3d::make_output(&device, overlay_size)?;
             scale_chain(&bg_chain, buffer, size)?;
             scale_chain(&chain, buffer, size)?;
             let mask = mask(&device, &chain, (buffer.0, band_h))?;
@@ -360,7 +404,7 @@ impl Layer {
                 visual: None,
                 size,
                 buffer_size: buffer,
-                band_y: 0,
+                overlay_size,
                 band_h,
                 bg: None,
                 output: Some(output),
@@ -371,7 +415,9 @@ impl Layer {
                 bg_ps: pixel("bg_only")?,
                 wave_ps: pixel("wave")?,
                 wave_out_ps: pixel("wave_out")?,
+                glass_out_ps: pixel("glass_out")?,
                 sparkle: pixel("sparkle")?,
+                glass_sparkle: pixel("glass_sparkle")?,
                 sampler: sampler.context("no sampler")?,
                 raster: raster.context("no rasterizer")?,
                 vertices: vertices.context("no vertices")?,
@@ -389,6 +435,7 @@ impl Layer {
         wave: &mut Wave,
         t: f32,
         look: XrbLook,
+        scale_factor: f32,
         bg: Option<image::RgbaImage>,
     ) -> Result<()> {
         #[cfg(test)]
@@ -435,35 +482,33 @@ impl Layer {
         let (min_y, max_y) = mesh.iter().fold((1.0f32, -1.0f32), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
         let mid_px = ((1.0 - (min_y + max_y) * 0.5) * 0.5 * h).round() as i32;
         let band_y_buf = (mid_px - (self.band_h as i32) / 2).clamp(0, (self.buffer_size.1 - self.band_h) as i32);
-        let band_y_win = ((band_y_buf as f32 / h) * self.size.1 as f32).round() as i32;
-        self.band_y = band_y_buf;
+        let overlay_y = if look.style.is_classic() { 0 } else { band_y_buf };
+        let overlay_y_win = ((overlay_y as f32 / h) * self.size.1 as f32).round() as i32;
         let map_y = |clip_y: f32| -> f32 {
             let px_y = (1.0 - clip_y) * 0.5 * h - band_y_buf as f32;
             1.0 - 2.0 * px_y / bh
         };
         let data = &mut self.data;
         data.clear();
+        // The full-screen triangle reaches twice the strip height. Store half
+        // the backdrop V coordinate in its otherwise unused UNORM alpha slot.
+        let top = band_y_buf as f32 / (2. * h);
         data.extend([
-            Vertex::new(-1., 1., 0., 0., 0.),
-            Vertex::new(3., 1., 0., 2., 0.),
-            Vertex::new(-1., -3., 0., 0., 2.),
+            Vertex::new(-1., 1., top, 0., 0.),
+            Vertex::new(3., 1., top, 2., 0.),
+            Vertex::new(-1., -3., top + bh / h, 0., 2.),
         ]);
         data.extend(
             mesh.iter()
                 .zip(alpha)
                 .map(|(p, a)| Vertex::new(p[0], map_y(p[1]), a, 0., 0.)),
         );
-        let dots = sparkle_vertices(
-            t,
-            look.sparkles.clamp(0., 1.),
-            self.size.0 as f32,
-            self.size.1 as f32,
-            1.,
-        );
-        data.extend(
-            dots.chunks_exact(5)
-                .map(|v| Vertex::new(v[0], map_y(v[1]), v[2], v[3], v[4])),
-        );
+        let scale = scale_factor.max(0.01);
+        let dots = sparkle_vertices(t, look, self.size.0 as f32 / scale, self.size.1 as f32 / scale);
+        data.extend(dots.chunks_exact(5).map(|v| {
+            let y = if look.style.is_classic() { v[1] } else { map_y(v[1]) };
+            Vertex::new(v[0], y, v[2], v[3], v[4])
+        }));
         ensure!(data.len() <= MAX_VERTICES, "XRB vertex overflow");
         // SAFETY: sizes and strides are checked above; resources live on `self.device`.
         unsafe {
@@ -517,20 +562,37 @@ impl Layer {
             c.ClearRenderTargetView(self.output.as_ref(), &[0.; 4]);
             c.OMSetRenderTargets(Some(&[self.output.clone()]), None);
             c.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftY: (band_y_buf - overlay_y) as f32,
                 Width: w,
                 Height: bh,
                 MaxDepth: 1.,
                 ..Default::default()
             }]));
-            c.PSSetShaderResources(0, Some(&[None, Some(self.mask.resolved.srv.clone())]));
+            let shaders = (&self.wave_out_ps, &self.sparkle);
+            let shaders = if look.style.is_classic() {
+                (&self.glass_out_ps, &self.glass_sparkle)
+            } else {
+                shaders
+            };
+            let (output_ps, sparkle_ps) = shaders;
+            let backdrop = look.style.is_classic().then(|| bg.srv.clone());
+            c.PSSetShaderResources(0, Some(&[backdrop, Some(self.mask.resolved.srv.clone())]));
             c.OMSetBlendState(None, None, u32::MAX);
-            c.PSSetShader(&self.wave_out_ps, None);
+            c.PSSetShader(output_ps, None);
             c.Draw(3, 0);
             c.PSSetShaderResources(0, Some(&[None, None]));
 
             if !dots.is_empty() {
+                if look.style.is_classic() {
+                    c.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                        Width: w,
+                        Height: h,
+                        MaxDepth: 1.,
+                        ..Default::default()
+                    }]));
+                }
                 c.OMSetBlendState(&self.blend, None, u32::MAX);
-                c.PSSetShader(&self.sparkle, None);
+                c.PSSetShader(sparkle_ps, None);
                 c.Draw((dots.len() / 5) as u32, (3 + GRID * GRID) as u32);
             }
             c.OMSetRenderTargets(None, None);
@@ -541,7 +603,7 @@ impl Layer {
             drop(_context);
             #[cfg(test)]
             if verify {
-                self.check_pixels(t, look)?;
+                self.check_pixels(t, look, overlay_y)?;
             }
             if bg_dirty {
                 self.bg_chain.Present(0, DXGI_PRESENT(0)).ok()?;
@@ -554,9 +616,9 @@ impl Layer {
             self.bg_attached = true;
         }
         if let Some(visual) = &mut self.visual {
-            visual.move_to((0, band_y_win))?;
+            visual.move_to((0, overlay_y_win))?;
         } else {
-            self.visual = Some(external::Overlay::new(self.hwnd, &self.chain, (0, band_y_win))?);
+            self.visual = Some(external::Overlay::new(self.hwnd, &self.chain, (0, overlay_y_win))?);
         }
         Ok(())
     }
@@ -570,7 +632,7 @@ impl Layer {
 
     // Compare the white mesh on black with the software rasterizer's alpha.
     // Readback stalls the GPU, so only do it in the separate verification run.
-    fn check_pixels(&self, t: f32, look: XrbLook) -> Result<()> {
+    fn check_pixels(&self, t: f32, look: XrbLook, overlay_y: i32) -> Result<()> {
         let (w, h) = self.buffer_size;
         let (first, reference) =
             super::cpu_sheet(&mut Wave::default(), t, look, w as usize, h as usize)
@@ -581,7 +643,7 @@ impl Layer {
         let mut error = 0u64;
         let mut light = 0u64;
         for (x, y, p) in reference.enumerate_pixels() {
-            let row = (y as i32 + first as i32 - self.band_y).clamp(0, self.band_h as i32 - 1) as u32;
+            let row = (y as i32 + first as i32 - overlay_y).clamp(0, image.height() as i32 - 1) as u32;
             let actual = image.get_pixel(x, row)[0];
             error += actual.abs_diff(p[3]) as u64;
             light += p[3] as u64;
@@ -634,12 +696,20 @@ mod tests {
     }
 
     #[test]
+    fn only_classic_needs_a_full_window_overlay() {
+        let size = (1200, 760);
+        assert_eq!(overlay_extent(size, XrbStyle::Classic), size);
+        assert_eq!(overlay_extent(size, XrbStyle::Ribbon), (1200, band(size)));
+        assert!(band(size) < size.1);
+    }
+
+    #[test]
     fn wave_mesh_and_shaders() {
         let ids = indices();
         assert_eq!(ids.len(), INDEX_COUNT);
         assert_eq!(ids.iter().copied().max().unwrap() as usize, GRID * GRID - 1);
         d3d::compile(SHADER, "vertex", "vs_5_0").unwrap();
-        for name in ["bg_only", "wave_out", "wave", "sparkle"] {
+        for name in ["bg_only", "wave_out", "glass_out", "wave", "sparkle", "glass_sparkle"] {
             d3d::compile(SHADER, name, "ps_5_0").unwrap();
         }
     }

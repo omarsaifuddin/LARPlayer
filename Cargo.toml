@@ -114,6 +114,8 @@ exclude = ["vendor/gpui"]
 
 [features]
 ui-tests = ["gpui/test-support"]
+# Experimental folded sheet for the Ribbon theme.
+xrb-classic = []
 
 # The app, as LARPlayer.exe (the package name stays lowercase, as Cargo wants).
 [[bin]]

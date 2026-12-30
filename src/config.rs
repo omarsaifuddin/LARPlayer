@@ -1086,10 +1086,27 @@ impl Default for AeroLook {
     }
 }
 
+/// Which wave style the Ribbon (XRB) theme renders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum XrbStyle {
+    #[default]
+    Ribbon,
+    Classic,
+}
+
+impl XrbStyle {
+    /// Keep the saved choice when opening settings in a build without Classic.
+    pub fn is_classic(self) -> bool {
+        !cfg!(target_os = "macos") && self == Self::Classic
+    }
+}
+
 /// The XRB wave's look, as slider positions 0..1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct XrbLook {
+    /// Which wave style to render (Ribbon or experimental Classic when enabled).
+    pub style: XrbStyle,
     /// How strongly the folds light up against the rest of the sheet.
     pub glow: f32,
     /// How tall the sheet fans out.
@@ -1150,6 +1167,7 @@ pub enum XrbColour {
 impl Default for XrbLook {
     fn default() -> Self {
         Self {
+            style: XrbStyle::Ribbon,
             glow: 0.3,
             height: 0.6,
             harmony: false,

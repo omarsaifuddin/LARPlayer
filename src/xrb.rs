@@ -405,8 +405,16 @@ pub fn own(look: XrbLook) -> Option<Hsla> {
 /// saturation and lightness is far brighter); and the PS3's month lit for the time of day
 /// as the console lights it.
 pub fn backdrop(look: XrbLook, album: Rgba) -> (Rgba, Rgba) {
-    let (top, bottom) = gradient(accent(look, album));
-    if look.colour == XrbColour::Hue {
+    let colour = accent(look, album);
+    let (top, bottom) = if look.style.is_classic() {
+        let a = Hsla::from(colour);
+        let s = (a.s * 0.55).min(0.42);
+        let shade = |l| Hsla { h: a.h, s, l, a: 1. }.to_rgb();
+        (shade(0.175), shade(0.53))
+    } else {
+        gradient(colour)
+    };
+    if look.colour == XrbColour::Hue && !look.style.is_classic() {
         return (no_brighter(top), no_brighter(bottom));
     }
     if look.colour != XrbColour::Monthly {
@@ -461,17 +469,28 @@ fn now() -> (u8, f32) {
 }
 
 /// particles.js's vertex shader: sparkle `seed` at `t` seconds, as its centre in clip
-/// space, its diameter in device pixels and its alpha. `ratio` is clamp(aspect, 1, 2) * 0.375.
-fn sparkle(seed: [f32; 3], t: f32, ratio: f32) -> (f32, f32, f32, f32) {
+/// space, its diameter in logical pixels and its alpha. `ratio` is clamp(aspect, 1, 2) * 0.375.
+/// `lift` shifts sparkles vertically to track the ribbon's Position slider.
+fn sparkle(seed: [f32; 3], t: f32, ratio: f32, lift: f32) -> (f32, f32, f32, f32) {
     let [sx, sy, sz] = seed;
     let time = t * PARTICLE_FLOW_SPEED;
-    let x = fract(time * (sx - 0.5) / 15. + sy * 50.) * 2. - 1.;
-    let y = (time * (sy + 1.5) / 4. + sx * 100.).sin() / ((6. - sx * 4. * sy) / ratio);
+    // Bias horizontal density gently toward the right end while drifting across the full width.
+    let u = fract(time * (sx - 0.5) / 15. + sy * 50.);
+    let x = (1.0 - (1.0 - u).powf(1.55)) * 2.0 - 1.0;
+    // Spread wider vertically around the ribbon centerline (matching PS3 XMB's loose aura).
+    let spread = ratio * 1.42;
+    let raw_y = (time * (sy + 1.5) / 4. + sx * 100.).sin() / ((6. - sx * 4. * sy) / spread);
+    let y = (raw_y + lift).clamp(-0.98, 0.98);
     let a = (time * (sx + 0.5) * 12. + sy * 10.).sin();
     let b = (time * (sy + 1.5) * 6. + sx * 4.).sin();
     let op = mix(a, b, y * 0.5 + 0.5) * sx + sy;
     let alpha = op * op * (1. - fract(sx + time * 0.00285));
     (x, y, sz * PARTICLE_SIZE_VAR + PARTICLE_SIZE_BASE, alpha)
+}
+
+/// Scales a sparkle's logical diameter gently with viewport height while staying DPI-independent.
+fn sparkle_size(d: f32, h: f32) -> f32 {
+    d * (h / 900.0).sqrt().clamp(0.85, 1.35)
 }
 
 /// The gradient over `bounds`, at `strength` (1: opaque; less lets what's under show).
@@ -491,28 +510,35 @@ pub fn paint(shown: &mut Shown, bounds: Bounds<Pixels>, window: &mut Window) {
     if w < 1. || h < 1. {
         return;
     }
-    let Some((t, sparkles)) = shown.paint(bounds, window) else { return };
-    let device = window.scale_factor();
-    // Sparkles over it. WebGL adds them; at their size and alpha, laying them over
-    // looks the same.
+    let Some((t, look)) = shown.paint(bounds, window) else { return };
+    for (x, y, d, alpha) in particles(t, look, w, h) {
+        let c = point(bounds.origin.x + px((x + 1.) * 0.5 * w), bounds.origin.y + px((1. - y) * 0.5 * h));
+        let dot = Bounds::new(point(c.x - px(d / 2.), c.y - px(d / 2.)), size(px(d), px(d)));
+        window.paint_quad(fill(dot, Rgba { r: 1., g: 1., b: 1., a: alpha }).corner_radii(px(d / 2.)));
+    }
+}
+
+/// The same clip-space centres, logical diameters and opacities for both renderers.
+fn particles(t: f32, look: XrbLook, w: f32, h: f32) -> impl Iterator<Item = (f32, f32, f32, f32)> {
+    let lift = (look.position - 0.5) * 0.8;
+    let sparkles = look.sparkles.clamp(0., 1.);
     let ratio = (w / h).clamp(1., 2.) * 0.375;
     let mut rng = fastrand::Rng::with_seed(0x5053_33);
     // Up to twice the original's count; below the middle, fewer and fainter too.
     let count = (PARTICLES as f32 * 2. * sparkles).round() as usize;
     let fade = (sparkles * 2.).min(1.);
-    for _ in 0..count {
+    (0..count).filter_map(move |_| {
         let seed = [rng.f32(), rng.f32(), rng.f32().powi(8) + 0.1];
-        let (x, y, d, alpha) = sparkle(seed, t, ratio);
+        #[cfg(not(target_os = "macos"))]
+        if look.style.is_classic() {
+            let (x, y, d, alpha) = classic::sparkle(seed, rng.f32(), t, look);
+            return Some((x, y, sparkle_size(d, h), alpha * fade));
+        }
+        let (x, y, d, alpha) = sparkle(seed, t, ratio, lift);
         // The point sprite's (1 - r^2)^2 falloff averages to a third of its peak.
         let alpha = (alpha * PARTICLE_OPACITY * fade / 3.).min(1.);
-        if alpha < 0.01 {
-            continue;
-        }
-        let d = d / device;
-        let c = point(bounds.origin.x + px((x + 1.) * 0.5 * w), bounds.origin.y + px((1. - y) * 0.5 * h));
-        let dot = Bounds::new(point(c.x - px(d / 2.), c.y - px(d / 2.)), size(px(d), px(d)));
-        window.paint_quad(fill(dot, Rgba { r: 1., g: 1., b: 1., a: alpha }).corner_radii(px(d / 2.)));
-    }
+        (alpha >= 0.01).then(|| (x, y, sparkle_size(d, h), alpha))
+    })
 }
 
 
@@ -543,30 +569,20 @@ pub fn heights(wave: &Wave) -> &[f32] {
     &wave.tex
 }
 
-/// The sparkles at `t`, as six clip-space vertices a sparkle for a Metal underlay: each
+/// The sparkles at `t`, as six clip-space vertices a sparkle for a Metal/D3D11 underlay: each
 /// vertex is (x, y, alpha, u, v) with u, v in -1..1 across the sparkle's square, its disc
-/// cut by the fragment shader. `w` and `h` are logical size, `device` the pixel scale.
+/// cut by the fragment shader. `w` and `h` are logical size.
 #[cfg(any(windows, target_os = "macos"))]
-pub fn sparkle_vertices(t: f32, sparkles: f32, w: f32, h: f32, device: f32) -> Vec<f32> {
+pub fn sparkle_vertices(t: f32, look: XrbLook, w: f32, h: f32) -> Vec<f32> {
     if w < 1. || h < 1. {
         return Vec::new();
     }
-    let ratio = (w / h).clamp(1., 2.) * 0.375;
-    let mut rng = fastrand::Rng::with_seed(0x5053_33);
-    // Up to twice the original's count; below the middle, fewer and fainter too.
-    let count = (PARTICLES as f32 * 2. * sparkles).round() as usize;
-    let fade = (sparkles * 2.).min(1.);
-    let mut out = Vec::with_capacity(count * 6 * 5);
-    for _ in 0..count {
-        let seed = [rng.f32(), rng.f32(), rng.f32().powi(8) + 0.1];
-        let (x, y, d, alpha) = sparkle(seed, t, ratio);
-        let alpha = (alpha * PARTICLE_OPACITY * fade / 3.).min(1.);
-        if alpha < 0.01 {
-            continue;
-        }
-        // The square is `d` device pixels across, so its half-span in clip space is d / w
-        // across and d / h down.
-        let (hx, hy) = (d / device.max(0.01) / w, d / device.max(0.01) / h);
+    let dots = particles(t, look, w, h);
+    let mut out = Vec::with_capacity(dots.size_hint().1.unwrap_or(0) * 6 * 5);
+    for (x, y, d, alpha) in dots {
+        // Give the soft point sprite room for its falloff around the core.
+        let d = if look.style.is_classic() { d * (2. + 1.5 * alpha) } else { d };
+        let (hx, hy) = (d / w, d / h);
         for (u, v) in [(-1., -1.), (1., -1.), (-1., 1.), (-1., 1.), (1., -1.), (1., 1.)] {
             out.extend_from_slice(&[x + u * hx, y + v * hy, alpha, u, v]);
         }
@@ -587,6 +603,10 @@ fn sheet_settings(look: XrbLook) -> (f32, f32, f32, f32, f32) {
 }
 
 fn sheet(wave: &mut Wave, t: f32, look: XrbLook) -> (Vec<[f32; 3]>, Vec<f32>) {
+    #[cfg(not(target_os = "macos"))]
+    if look.style.is_classic() {
+        return classic::sheet(t, look);
+    }
     let (ripple, lift, band, strength, power) = sheet_settings(look);
     wave.update_texture(t, band, ripple);
     let mesh: Vec<[f32; 3]> = (0..GRID * GRID)
@@ -743,10 +763,11 @@ mod tests {
         assert!((opacity(column[0]) - 0.1).abs() < 1e-5 && (opacity(column[3]) - 0.7).abs() < 1e-5);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn sparkle_vertices_are_quads() {
-        let v = sparkle_vertices(1., 0.5, 1200., 760., 2.);
+        let look = XrbLook::default();
+        let v = sparkle_vertices(1., look, 1200., 760.);
         assert!(!v.is_empty() && v.len() % 30 == 0, "six vertices of five floats a sparkle");
         for quad in v.chunks_exact(30) {
             for vertex in quad.chunks_exact(5) {
@@ -754,19 +775,31 @@ mod tests {
                 assert!(vertex[3].abs() == 1. && vertex[4].abs() == 1., "square corners");
             }
         }
-        assert!(sparkle_vertices(1., 0., 1200., 760., 2.).is_empty(), "no sparkles at zero");
+        // Position slider shifts sparkles vertically.
+        let high = sparkle_vertices(1., XrbLook { position: 0.8, ..look }, 1200., 760.);
+        let mean_y = |verts: &[f32]| {
+            let ys: Vec<f32> = verts.chunks_exact(5).map(|q| q[1]).collect();
+            ys.iter().sum::<f32>() / ys.len() as f32
+        };
+        assert!(mean_y(&high) > mean_y(&v) + 0.15, "sparkles follow ribbon position");
+        assert!(sparkle_vertices(1., XrbLook { sparkles: 0., ..look }, 1200., 760.).is_empty(), "no sparkles at zero");
     }
 
     #[test]
     fn sparkles_stay_in_view() {
         let mut rng = fastrand::Rng::with_seed(1);
+        let mut right_count = 0usize;
         for _ in 0..500 {
             let seed = [rng.f32(), rng.f32(), rng.f32().powi(8) + 0.1];
-            let (x, y, d, a) = sparkle(seed, rng.f32() * 1000., 0.75);
+            let (x, y, d, a) = sparkle(seed, rng.f32() * 1000., 0.75, 0.0);
             let min_d = PARTICLE_SIZE_BASE + 0.1 * PARTICLE_SIZE_VAR - 1e-4;
             let max_d = PARTICLE_SIZE_BASE + 1.1 * PARTICLE_SIZE_VAR + 1e-4;
-            assert!(x.abs() <= 1. && y.abs() <= 0.38 && (min_d..=max_d).contains(&d) && a >= 0.);
+            assert!(x.abs() <= 1. && y.abs() <= 0.98 && (min_d..=max_d).contains(&d) && a >= 0.);
+            if x > 0. {
+                right_count += 1;
+            }
         }
+        assert!(right_count > 260, "sparkles should bunch more toward the right end: {right_count}/500");
     }
 
     /// Renders frames over the gradient to PNGs in `LARPLAYER_XRB_FRAMES`, and times
@@ -848,5 +881,7 @@ mod tests {
 }
 
 
+#[cfg(not(target_os = "macos"))]
+mod classic;
 #[cfg(windows)]
 pub mod native;
