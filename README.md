@@ -12,22 +12,25 @@ behaviour follows [Lollypop](https://gitlab.gnome.org/World/lollypop) and [Sonor
 
 ## Themes that follow the music
 
-LARPlayer takes its colours from the album that's playing, down to the glass icons and sliders:
+Ribbon picks up the red in the cover of *Graces of Heaven* by aran. With the black-and-white
+cover of *Disconnect* by Hollow Crown, both wave styles turn grey. On Windows, the minimize,
+maximize and close buttons follow the theme too.
 
-| Aero (Aurora) | Ribbon |
+| Ribbon (Modern) | Ribbon (Classic) |
 |---|---|
-| ![The Aero theme turned red by a red album cover, with soap bubbles bending the cover](assets/screenshots/aero-aurora-colour.webp) | ![The Ribbon theme turned red by the same cover](assets/screenshots/ribbon-colour.webp) |
+| ![Modern waves in red behind the Graces of Heaven queue](assets/screenshots/ribbon-colour.webp) | ![Classic ribbon in red behind the Graces of Heaven queue](assets/screenshots/ribbon-classic-colour.webp) |
+| ![Modern waves in grey behind synced lyrics for Disconnect](assets/screenshots/ribbon-monochrome.webp) | ![Classic ribbon in grey behind synced lyrics for Disconnect](assets/screenshots/ribbon-classic-monochrome.webp) |
 
-A black-and-white cover has no colour to give. Aero falls back to colours of its own, while Ribbon
-and Default go grey along with it:
+Aero carries the album colour through to its glass icons and sliders. With a monochrome cover,
+Aurora falls back to green and Skyline to blue. Default stays grey.
+
+| Aero (Aurora) | Default |
+|---|---|
+| ![Red Aurora with soap bubbles bending the Graces of Heaven cover](assets/screenshots/aero-aurora-colour.webp) | ![Default in grey with the Disconnect cover and lyrics](assets/screenshots/album-colours-monochrome.webp) |
 
 | Aero (Aurora) | Aero (Skyline) |
 |---|---|
-| ![The Aero theme in Aurora's green beside a monochrome cover](assets/screenshots/aero-aurora-monochrome.webp) | ![The Aero theme in Skyline's blue beside the same cover](assets/screenshots/aero-skyline-monochrome.webp) |
-
-| Ribbon | Default |
-|---|---|
-| ![The Ribbon theme in greys beside the same cover](assets/screenshots/ribbon-monochrome.webp) | ![The Default theme in greys beside the same cover](assets/screenshots/album-colours-monochrome.webp) |
+| ![Green Aurora with the Disconnect cover and lyrics](assets/screenshots/aero-aurora-monochrome.webp) | ![Blue Skyline with the Disconnect cover and lyrics](assets/screenshots/aero-skyline-monochrome.webp) |
 
 ## Before you add a streaming service
 

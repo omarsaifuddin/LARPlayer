@@ -2134,6 +2134,11 @@ impl Main {
         this.queue.repeat = this.settings.repeat;
         this.queue.set_shuffle(this.settings.shuffle);
         this.apply_volume();
+        #[cfg(all(windows, test))]
+        if screenshots::POSITION.get().is_some() {
+            screenshots::prepare(&mut this, cx);
+            return this;
+        }
         if this.settings.check_updates {
             this.check_for_update(false, cx);
         }
@@ -8115,6 +8120,10 @@ impl Main {
 
     /// The position and whether it's playing, for lyrics and the bar.
     fn playback(&self) -> (Duration, bool) {
+        #[cfg(all(windows, test))]
+        if let Some(&position) = screenshots::POSITION.get() {
+            return (position, true);
+        }
         if let Some(soloist) = self.soloist.as_ref().filter(|_| self.remote) {
             return soloist.player().position();
         }
@@ -15077,6 +15086,9 @@ mod shortcut_tests {
         assert_eq!(ids.len(), SHORTCUTS.len(), "ids are unique");
     }
 }
+
+#[cfg(all(windows, test))]
+mod screenshots;
 
 #[cfg(windows)]
 #[test]
