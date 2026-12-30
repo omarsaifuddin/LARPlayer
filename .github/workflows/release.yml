@@ -13,6 +13,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
@@ -73,7 +74,9 @@ jobs:
           retention-days: 3
 
   publish:
-    if: github.ref_type == 'tag'
+    # Stage completed platforms even when another runner is unavailable.
+    # The failed build stays red and can be retried with "Re-run failed jobs".
+    if: ${{ !cancelled() && github.ref_type == 'tag' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -85,6 +88,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Require at least one release asset
+        run: test -n "$(find dist -type f -print -quit)"
       # Sigstore's signature: these files were built here, from this commit. GitHub offers it
       # free on public repositories only, so this waits for that.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -93,11 +98,22 @@ jobs:
           subject-path: dist/*
       - shell: bash
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          # A replacement tag may have started another run during the build.
+          sha=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag moved during the build"
+            exit 1
+          fi
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true && "$BUILD_RESULT" != success ]]; then
+              echo "::error::Refusing to update a published release with a partial build"
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes dist/*
           fi
         env:
+          BUILD_RESULT: ${{ needs.build.result }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
