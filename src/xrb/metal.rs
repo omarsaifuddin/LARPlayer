@@ -82,7 +82,10 @@ fn wave_pixels() -> anyhow::Result<()> {
         let (first, cpu) = draw(&mut reference, t, look, 640, 360).unwrap();
         let mut error = 0u64;
         let mut total = 0u64;
-        for (x, y, p) in img.enumerate_pixels() {
+        let width = img.size().width.0 as u32;
+        for (i, p) in img.pixels().iter().enumerate() {
+            let x = i as u32 % width;
+            let y = i as u32 / width;
             let v = cpu
                 .get_pixel_checked(x, y.wrapping_sub(first as u32))
                 .map_or(0, |v| v[3]);
