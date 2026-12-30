@@ -406,15 +406,8 @@ pub fn own(look: XrbLook) -> Option<Hsla> {
 /// as the console lights it.
 pub fn backdrop(look: XrbLook, album: Rgba) -> (Rgba, Rgba) {
     let colour = accent(look, album);
-    let (top, bottom) = if look.style.is_classic() {
-        let a = Hsla::from(colour);
-        let s = (a.s * 0.55).min(0.42);
-        let shade = |l| Hsla { h: a.h, s, l, a: 1. }.to_rgb();
-        (shade(0.175), shade(0.53))
-    } else {
-        gradient(colour)
-    };
-    if look.colour == XrbColour::Hue && !look.style.is_classic() {
+    let (top, bottom) = gradient(colour);
+    if look.colour == XrbColour::Hue {
         return (no_brighter(top), no_brighter(bottom));
     }
     if look.colour != XrbColour::Monthly {

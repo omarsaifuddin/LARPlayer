@@ -12820,7 +12820,7 @@ impl Shell {
             let (gradient, layers, to, _) = self.xrb_native_step(cx);
             self.xrb_native.last_bake = Some(now);
             self.xrb_native.current = look.harmony.then_some(to);
-            palette::xrb_backdrop_image(gradient, look.style, &layers, logical, backdrop_texels(logical), false)
+            palette::xrb_backdrop_image(gradient, &layers, logical, backdrop_texels(logical), false)
         });
         self.native_look = Some(look);
         let mut wave = self.wave.lock().unwrap_or_else(|e| e.into_inner());
@@ -13164,7 +13164,7 @@ impl Shell {
         if !due {
             return;
         }
-        let image = palette::xrb_backdrop_image(gradient, self.main.read(cx).settings.xrb.style, &layers, (w, h), size, false);
+        let image = palette::xrb_backdrop_image(gradient, &layers, (w, h), size, false);
         let Some(layer) = self.xrb_layer.as_mut() else {
             return;
         };
@@ -13429,7 +13429,7 @@ impl Render for Shell {
                                     bounds,
                                     gpui::linear_gradient(
                                         180.,
-                                        gpui::linear_color_stop(top, if look.style.is_classic() { 0.45 } else { 0. }),
+                                        gpui::linear_color_stop(top, 0.),
                                         gpui::linear_color_stop(bottom, 1.),
                                     ),
                                 ));
