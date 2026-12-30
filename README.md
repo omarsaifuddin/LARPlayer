@@ -80,15 +80,60 @@ Windows and macOS don't read those signatures, so both warn about an unknown dev
 time. On Windows, choose **More info → Run anyway**. On macOS, open LARPlayer once, then choose
 **Open Anyway** in System Settings → Privacy & Security.
 
+## Installing on Linux
+
+### Prebuilt binary (x86_64)
+
+Download `LARPlayer-<version>-x86_64-unknown-linux-gnu` from the
+[Releases](https://github.com/omarsaifuddin/LARPlayer/releases) page, mark it executable, and run
+it:
+
+```sh
+chmod +x LARPlayer-<version>-x86_64-unknown-linux-gnu
+./LARPlayer-<version>-x86_64-unknown-linux-gnu
+```
+
+Runtime dependencies: `glibc`, ALSA/PipeWire, D-Bus, Fontconfig, `libxcb`, `libxkbcommon`,
+`libxkbcommon-x11`, Wayland, and a Vulkan loader + GPU driver (`vulkan-radeon`, `vulkan-intel`, or
+`nvidia-utils`). Optional: `webkit2gtk-4.1` for browser sign-in windows (loaded via `dlopen`), and
+`gnome-keyring` or `kwallet` for Secret Service credential storage.
+
+### Arch / CachyOS (PKGBUILD)
+
+Prebuilt and source PKGBUILDs are in `packaging/aur/`:
+
+```sh
+cd packaging/aur/larplayer-bin   # or packaging/aur/larplayer to build from source
+makepkg -si
+```
+
+This installs `/usr/bin/larplayer` along with the desktop entry, icon, and licence.
+
 ## Building LARPlayer
 
 Needs the latest stable Rust (GPUI tracks it), CMake and a C compiler for bundled libopus.
-On Windows, install the MSVC toolchain and Windows SDK. On Linux, the packages to install are in
-[ci.yml](.github/workflows/ci.yml).
+On Windows, install the MSVC toolchain and Windows SDK.
+
+On Debian/Ubuntu, install the build dependencies (also listed in [ci.yml](.github/workflows/ci.yml)):
 
 ```sh
-cargo build --release --locked
+sudo apt-get install -y \
+  build-essential pkg-config cmake \
+  libasound2-dev libfontconfig1-dev libfreetype-dev \
+  libx11-dev libxcb1-dev libxcursor-dev libxi-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libvulkan-dev libdbus-1-dev
 ```
+
+Then build the release binary:
+
+```sh
+cargo build --release --locked --bin LARPlayer
+```
+
+The executable is written to `target/release/LARPlayer`. To add it to your app launcher, copy
+`assets/linux/larplayer.desktop` to `~/.local/share/applications/` and `assets/larplayer.svg` to
+`~/.local/share/icons/hicolor/scalable/apps/`.
 
 The Windows installer requires the .NET SDK to fetch WiX.
 
