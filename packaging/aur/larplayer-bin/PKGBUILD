@@ -1,0 +1,47 @@
+# Maintainer: Omar Saifuddin <omar@saifuddin.ca>
+
+pkgname=larplayer-bin
+_pkgname=larplayer
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='A music player for local files, Navidrome/Subsonic, Spotify, YouTube Music, and Tidal built with GPUI'
+arch=('x86_64')
+url='https://github.com/omarsaifuddin/LARPlayer'
+license=('GPL-3.0-or-later')
+depends=(
+  'glibc'
+  'alsa-lib'
+  'dbus'
+  'fontconfig'
+  'hicolor-icon-theme'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'vulkan-icd-loader'
+  'wayland'
+)
+optdepends=(
+  'vulkan-radeon: Vulkan driver for AMD GPUs'
+  'vulkan-intel: Vulkan driver for Intel GPUs'
+  'nvidia-utils: Vulkan driver for NVIDIA GPUs'
+  'pipewire-alsa: audio output through PipeWire'
+  'pulseaudio-alsa: audio output through PulseAudio'
+  'webkit2gtk-4.1: browser sign-in windows (loaded via dlopen)'
+  'gnome-keyring: Secret Service credential storage'
+  'kwallet: Secret Service credential storage (KDE)'
+)
+provides=("${_pkgname}=${pkgver}")
+conflicts=("${_pkgname}")
+options=('!strip' '!debug')
+source=("${_pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+source_x86_64=("${_pkgname}-${pkgver}-x86_64::${url}/releases/download/v${pkgver}/LARPlayer-${pkgver}-x86_64-unknown-linux-gnu")
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+
+package() {
+  cd "LARPlayer-${pkgver}"
+  install -Dm755 "${srcdir}/${_pkgname}-${pkgver}-${CARCH}" "${pkgdir}/usr/bin/${_pkgname}"
+  install -Dm644 "assets/linux/larplayer.desktop" "${pkgdir}/usr/share/applications/${_pkgname}.desktop"
+  install -Dm644 "assets/larplayer.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${_pkgname}.svg"
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${_pkgname}/LICENSE"
+}

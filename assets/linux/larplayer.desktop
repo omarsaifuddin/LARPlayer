@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=LARPlayer
+GenericName=Music Player
+Comment=A music player for local files, Navidrome/Subsonic, Spotify, YouTube Music, and Tidal
+Exec=larplayer
+Icon=larplayer
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=LARPlayer

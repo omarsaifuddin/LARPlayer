@@ -1,0 +1,69 @@
+# Maintainer: Omar Saifuddin <omar@saifuddin.ca>
+
+pkgname=larplayer
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='A music player for local files, Navidrome/Subsonic, Spotify, YouTube Music, and Tidal built with GPUI'
+arch=('x86_64')
+url='https://github.com/omarsaifuddin/LARPlayer'
+license=('GPL-3.0-or-later')
+depends=(
+  'glibc'
+  'alsa-lib'
+  'dbus'
+  'fontconfig'
+  'hicolor-icon-theme'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'vulkan-icd-loader'
+  'wayland'
+)
+makedepends=(
+  'cargo'
+  'cmake'
+  'gcc'
+  'git'
+  'pkgconf'
+)
+optdepends=(
+  'vulkan-radeon: Vulkan driver for AMD GPUs'
+  'vulkan-intel: Vulkan driver for Intel GPUs'
+  'nvidia-utils: Vulkan driver for NVIDIA GPUs'
+  'pipewire-alsa: audio output through PipeWire'
+  'pulseaudio-alsa: audio output through PulseAudio'
+  'webkit2gtk-4.1: browser sign-in windows (loaded via dlopen)'
+  'gnome-keyring: Secret Service credential storage'
+  'kwallet: Secret Service credential storage (KDE)'
+)
+options=('!lto')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "LARPlayer-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "LARPlayer-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin LARPlayer
+}
+
+check() {
+  cd "LARPlayer-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --bin LARPlayer
+}
+
+package() {
+  cd "LARPlayer-${pkgver}"
+  install -Dm755 "target/release/LARPlayer" "${pkgdir}/usr/bin/larplayer"
+  install -Dm644 "assets/linux/larplayer.desktop" "${pkgdir}/usr/share/applications/larplayer.desktop"
+  install -Dm644 "assets/larplayer.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/larplayer.svg"
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
