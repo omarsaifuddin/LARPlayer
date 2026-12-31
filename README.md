@@ -232,7 +232,7 @@ LARPlayer builds on some other people's awesome works:
 Two libraries made for LARPlayer:
 [gpui-webgl](https://github.com/omarsaifuddin/gpui-webgl) runs WebGL and WGSL shaders inside a GPUI
 window, LiquidGlass's and the ribbon's among them, and
-[gpui-paint-surface](https://github.com/omarsaifuddin/gpui-paint-surface) teaches GPUI to draw an
+[gpui-paint-surface](https://github.com/omarsaifuddin/gpui) teaches GPUI to draw an
 app's own GPU textures without copying them.
 
 ## Licence
