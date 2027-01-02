@@ -501,6 +501,28 @@ impl YtMusic {
         Ok(())
     }
 
+    /// Replaces the in-memory cookie jar with freshly harvested browser cookies (for example
+    /// after a silent WebView2 refresh) and saves the updated jar to disk.
+    pub fn reload_cookies(&self, header: &str) -> Result<()> {
+        let authed = self
+            .authed
+            .as_ref()
+            .context("the session is not signed in")?;
+        let fresh = seed(header);
+        if sapisid(&fresh).is_none() {
+            bail!("reloaded cookies have no SAPISID");
+        }
+        {
+            let mut store = authed.store();
+            *store = fresh;
+        }
+        // Clear `kept` so `save()` unconditionally writes the freshly harvested session jar
+        // and re-records its new SAPISID.
+        *authed.kept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        authed.save();
+        Ok(())
+    }
+
     pub fn is_cookie_auth(&self) -> bool {
         self.authed.is_some()
     }
@@ -954,5 +976,17 @@ mod tests {
         );
         assert!(auth.starts_with("SAPISIDHASH "));
         assert_eq!(auth.split('_').nth(1).map(str::len), Some(40));
+    }
+
+    #[test]
+    fn reload_cookies_replaces_store_and_persists() {
+        let path = std::env::temp_dir().join(format!("ytmusic-reload-{}.json", std::process::id()));
+        let client = YtMusic::with_cookies("SAPISID=old/1; SID=s1").persist_cookies(path.clone());
+        client.reload_cookies("SAPISID=new/2; __Secure-3PSIDTS=fresh").unwrap();
+        let auth = client.authed.as_ref().unwrap();
+        assert_eq!(sapisid(&auth.store()), Some("new/2".to_string()));
+        assert_eq!(cookie_value(&auth.store(), "__Secure-3PSIDTS"), Some("fresh".to_string()));
+        assert!(path.exists());
+        let _ = std::fs::remove_file(path);
     }
 }
