@@ -971,10 +971,7 @@ impl Provider for AppleMusicProvider {
 
     fn set_starred(&self, item: ItemRef<'_>, on: bool) -> Result<()> {
         self.block(async {
-            let path = match item {
-                ItemRef::Track(id) => format!("/me/ratings/songs/{}", id.id),
-                ItemRef::Album(id) => format!("/me/ratings/albums/{}", id.id),
-            };
+            let path = rating_path(item);
             if on {
                 self.api_send(
                     reqwest::Method::PUT,
@@ -1166,9 +1163,37 @@ impl Provider for AppleMusicProvider {
     }
 }
 
+/// Apple Music uses distinct rating endpoints for catalog IDs (`1440857780`) versus
+/// library-only IDs (`l.xxx` for albums, `i.xxx` for songs).
+fn rating_path(item: ItemRef<'_>) -> String {
+    match item {
+        ItemRef::Track(id) if id.id.starts_with("i.") => {
+            format!("/me/ratings/library-songs/{}", id.id)
+        }
+        ItemRef::Track(id) => format!("/me/ratings/songs/{}", id.id),
+        ItemRef::Album(id) if id.id.starts_with("l.") => {
+            format!("/me/ratings/library-albums/{}", id.id)
+        }
+        ItemRef::Album(id) => format!("/me/ratings/albums/{}", id.id),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rating_path_distinguishes_catalog_and_library_ids() {
+        let src = SourceId::from("apple-test");
+        let cat_song = TrackId::new(src.clone(), "1440857781");
+        let lib_song = TrackId::new(src.clone(), "i.abc123");
+        let cat_album = AlbumId::new(src.clone(), "1440857780");
+        let lib_album = AlbumId::new(src, "l.xyz789");
+        assert_eq!(rating_path(ItemRef::Track(&cat_song)), "/me/ratings/songs/1440857781");
+        assert_eq!(rating_path(ItemRef::Track(&lib_song)), "/me/ratings/library-songs/i.abc123");
+        assert_eq!(rating_path(ItemRef::Album(&cat_album)), "/me/ratings/albums/1440857780");
+        assert_eq!(rating_path(ItemRef::Album(&lib_album)), "/me/ratings/library-albums/l.xyz789");
+    }
 
     #[test]
     fn extracts_user_token_from_cookie_header_and_bare_value() {

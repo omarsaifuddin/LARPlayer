@@ -568,4 +568,66 @@ mod tests {
         assert!(sources.provider(&b.id).is_some());
         assert!(sources.provider(&SourceId::new("missing")).is_none());
     }
+
+    /// Live-tests starring and unstarring a non-saved album across every configured streaming
+    /// source (`Tidal`, `Spotify`, `AppleMusic`, `YouTube`).
+    #[test]
+    #[ignore = "hits live streaming APIs; temporarily stars and unstars one album per service"]
+    fn live_streaming_star_album() -> Result<()> {
+        use anyhow::Context as _;
+        let cfg = SourcesConfig::load().context("loading sources config")?;
+        let mut failures = Vec::new();
+        for kind in [
+            SourceKind::Tidal,
+            SourceKind::Spotify,
+            SourceKind::AppleMusic,
+            SourceKind::YouTube,
+        ] {
+            let Some(sc) = cfg.sources.iter().find(|s| s.kind == kind) else {
+                eprintln!("[{kind:?}] not configured, skipping");
+                continue;
+            };
+            let outcome: Result<String> = (|| {
+                let secret = if kind == SourceKind::Spotify {
+                    String::new()
+                } else {
+                    sc.secret()?
+                };
+                let provider = build_provider(sc, &secret)?;
+                let saved = provider.albums(AlbumList::All)?;
+                let saved_ids: std::collections::HashSet<&str> =
+                    saved.iter().map(|a| a.id.id.as_str()).collect();
+                let found = provider.search("Daft Punk Discovery")?.albums;
+                let target = found
+                    .into_iter()
+                    .find(|a| !saved_ids.contains(a.id.id.as_str()))
+                    .context("no unstarred album found in search")?;
+                provider
+                    .set_starred(ItemRef::Album(&target.id), true)
+                    .with_context(|| format!("starring '{}' ({})", target.name, target.id.id))?;
+                provider
+                    .set_starred(ItemRef::Album(&target.id), false)
+                    .with_context(|| format!("unstarring '{}' ({})", target.name, target.id.id))?;
+                Ok(format!(
+                    "saved={}, star+unstar OK on '{}' (id={})",
+                    saved.len(),
+                    target.name,
+                    target.id.id
+                ))
+            })();
+            match outcome {
+                Ok(msg) => eprintln!("[{kind:?}] PASS: {msg}"),
+                Err(err) => {
+                    eprintln!("[{kind:?}] FAIL: {err:#}");
+                    failures.push(format!("{kind:?}: {err:#}"));
+                }
+            }
+        }
+        anyhow::ensure!(
+            failures.is_empty(),
+            "streaming album star failures:\n{}",
+            failures.join("\n")
+        );
+        Ok(())
+    }
 }

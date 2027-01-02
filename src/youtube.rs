@@ -249,6 +249,11 @@ pub struct YouTubeProvider {
     refresh: Arc<RefreshContext>,
     runtime: tokio::runtime::Runtime,
     http: ureq::Agent,
+    /// Maps an album's `browse_id` (`MPREb_...`) to its audio `playlist_id` (`OLAK5uy_...`),
+    /// which YouTube Music's `like/like` and `like/removelike` endpoints require.
+    album_playlists: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// `browse_id`s known to be in the user's saved YouTube Music library.
+    saved_albums: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// Where a YouTube Music source's rotated cookies are persisted.
@@ -453,6 +458,8 @@ impl YouTubeProvider {
             refresh,
             runtime,
             http: ureq::Agent::new_with_defaults(),
+            album_playlists: std::sync::Mutex::new(std::collections::HashMap::new()),
+            saved_albums: std::sync::Mutex::new(std::collections::HashSet::new()),
         })
     }
 
@@ -491,7 +498,16 @@ impl YouTubeProvider {
     }
 
     fn yt_album(&self, album: YtAlbum) -> Album {
-        map_album(&self.id, album)
+        if let Some(pid) = &album.playlist_id {
+            if let Ok(mut map) = self.album_playlists.lock() {
+                map.insert(album.browse_id.clone(), pid.clone());
+            }
+        }
+        let mut mapped = map_album(&self.id, album);
+        if let Ok(saved) = self.saved_albums.lock() {
+            mapped.starred = saved.contains(&mapped.id.id).then(|| "saved".into());
+        }
+        mapped
     }
 
     fn playlist_model(&self, playlist: ytmusic::Playlist) -> Playlist {
@@ -525,11 +541,12 @@ impl Provider for YouTubeProvider {
     }
 
     fn albums(&self, which: AlbumList) -> Result<Vec<Album>> {
-        let mut albums: Vec<_> = self
-            .block_retry(|api| async move { api.library_albums().await })?
-            .into_iter()
-            .map(|album| self.yt_album(album))
-            .collect();
+        let raw = self.block_retry(|api| async move { api.library_albums().await })?;
+        if let Ok(mut saved) = self.saved_albums.lock() {
+            saved.clear();
+            saved.extend(raw.iter().map(|album| album.browse_id.clone()));
+        }
+        let mut albums: Vec<_> = raw.into_iter().map(|album| self.yt_album(album)).collect();
         if which == AlbumList::Random {
             fastrand::shuffle(&mut albums);
         }
@@ -698,11 +715,43 @@ impl Provider for YouTubeProvider {
                 })
             }
             ItemRef::Album(id) => {
-                let aid = id.id.clone();
+                let browse_id = id.id.clone();
+                let playlist_id = if let Some(direct) = direct_playlist_id(&browse_id) {
+                    direct.to_owned()
+                } else if let Some(cached) = self
+                    .album_playlists
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&browse_id).cloned())
+                {
+                    cached
+                } else {
+                    let bid = browse_id.clone();
+                    let detail = self.block_retry(move |api| {
+                        let bid = bid.clone();
+                        async move { api.album(&bid).await }
+                    })?;
+                    let pid = detail
+                        .album
+                        .playlist_id
+                        .context("YouTube Music album has no playlist ID to save")?;
+                    if let Ok(mut map) = self.album_playlists.lock() {
+                        map.insert(browse_id.clone(), pid.clone());
+                    }
+                    pid
+                };
                 self.block_retry(move |api| {
-                    let aid = aid.clone();
-                    async move { api.rate_playlist(&aid, on).await }
-                })
+                    let pid = playlist_id.clone();
+                    async move { api.rate_playlist(&pid, on).await }
+                })?;
+                if let Ok(mut saved) = self.saved_albums.lock() {
+                    if on {
+                        saved.insert(browse_id);
+                    } else {
+                        saved.remove(&browse_id);
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -1131,6 +1180,17 @@ fn credits(source: &SourceId, artists: &[ytmusic::ArtistRef]) -> Vec<Credit> {
             Credit { id: ArtistId::new(source.clone(), channel.unwrap_or_else(|| artist.name.clone())), name: artist.name.clone() }
         })
         .collect()
+}
+
+/// Returns the stripped playlist ID when `id` is already a YouTube Music playlist ID
+/// (`OLAK5uy_...`, `PL...`, `VL...`) rather than an album browse ID (`MPREb_...`).
+fn direct_playlist_id(id: &str) -> Option<&str> {
+    let stripped = id.strip_prefix("VL").unwrap_or(id);
+    if stripped.starts_with("OLAK") || stripped.starts_with("PL") {
+        Some(stripped)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn map_album(source: &SourceId, album: YtAlbum) -> Album {
@@ -1621,6 +1681,48 @@ mod tests {
             "expected non-empty Home feed after reactive self-healing"
         );
         forget(&cfg_reactive.id);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_playlist_id_distinguishes_browse_and_playlist_ids() {
+        assert_eq!(direct_playlist_id("MPREb_abc123"), None);
+        assert_eq!(direct_playlist_id("OLAK5uy_abc123"), Some("OLAK5uy_abc123"));
+        assert_eq!(direct_playlist_id("VLOLAK5uy_abc123"), Some("OLAK5uy_abc123"));
+        assert_eq!(direct_playlist_id("PLxyz789"), Some("PLxyz789"));
+        assert_eq!(direct_playlist_id("VLPLxyz789"), Some("PLxyz789"));
+    }
+
+    /// Verifies that starring and unstarring a YouTube Music album by its `MPREb_...` browse ID
+    /// resolves its `OLAK5uy_...` audio playlist ID and succeeds against live `music.youtube.com`.
+    #[test]
+    #[ignore = "requires a signed-in YouTube Music account; temporarily stars and unstars an album"]
+    fn live_youtube_star_album() -> Result<()> {
+        let sources = crate::config::SourcesConfig::load().context("no sources")?;
+        let config = sources
+            .sources
+            .iter()
+            .find(|s| s.kind == SourceKind::YouTube)
+            .context("no YouTube source")?;
+        let provider = YouTubeProvider::new(config, &config.secret()?)?;
+        let saved = provider.albums(AlbumList::All)?;
+        eprintln!("saved albums count: {}", saved.len());
+        assert!(saved.iter().all(|a| a.starred.is_some()), "library albums should be marked starred");
+
+        // Pick a search album not currently in the user's saved library so we leave their library clean.
+        let found = provider.search("Daft Punk Discovery")?.albums;
+        let target = found
+            .into_iter()
+            .find(|a| a.starred.is_none())
+            .context("no unstarred album found in search")?;
+        eprintln!("testing star/unstar on '{}' (id={})", target.name, target.id.id);
+        provider
+            .set_starred(ItemRef::Album(&target.id), true)
+            .context("starring YouTube Music album failed")?;
+        provider
+            .set_starred(ItemRef::Album(&target.id), false)
+            .context("unstarring YouTube Music album failed")?;
+        eprintln!("star + unstar succeeded cleanly!");
         Ok(())
     }
 }
