@@ -807,6 +807,45 @@ fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// Logarithmic spectrum for the Stereo 98 VFD/LED analyzer display.
+pub fn stereo_spectrum(tap: &AudioTap) -> [f32; 24] {
+    let mut samples = [0.0; FFT_SIZE];
+    let Some((rate, _)) = tap.recent(&mut samples) else { return [0.0; 24] };
+    let mut re = [0.0; FFT_SIZE];
+    let mut im = [0.0; FFT_SIZE];
+    for (i, value) in samples.iter().enumerate() {
+        re[i] = value * (0.5 - 0.5 * (TAU * i as f32 / FFT_SIZE as f32).cos());
+    }
+    fft_in_place(&mut re, &mut im);
+    let mut result = [0.0; 24];
+    let step = rate as f32 / FFT_SIZE as f32;
+    for (index, value) in result.iter_mut().enumerate() {
+        let lo = 45.0 * (16000.0_f32 / 45.0).powf(index as f32 / 24.0);
+        let hi = 45.0 * (16000.0_f32 / 45.0).powf((index + 1) as f32 / 24.0);
+        let start = ((lo / step) as usize).clamp(1, FFT_SIZE / 2 - 1);
+        let end = ((hi / step).ceil() as usize).clamp(start + 1, FFT_SIZE / 2);
+        let magnitude = (start..end).map(|k| re[k].hypot(im[k])).fold(0.0_f32, f32::max) / FFT_SIZE as f32;
+        *value = ((20.0 * magnitude.max(1e-8).log10() + 65.0) / 55.0).clamp(0.0, 1.0);
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn stereo_spectrum_detects_a_tone_and_silence() {
+    let tap = AudioTap::new();
+    assert_eq!(stereo_spectrum(&tap), [0.0; 24]);
+    let rate = 44_100;
+    let samples: Vec<f32> = (0..FFT_SIZE)
+        .map(|i| (TAU * 1000.0 * i as f32 / rate as f32).sin() * 0.5)
+        .collect();
+    tap.push_batch(&samples, rate);
+    let bands = stereo_spectrum(&tap);
+    let peak = bands.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+    assert!((11..=14).contains(&peak.0), "peak band {}", peak.0);
+    assert!(*peak.1 > 0.5);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

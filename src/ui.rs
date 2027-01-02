@@ -14,6 +14,7 @@ use crate::provider::{
     PlaylistId, Provider, SourceId, Track, TrackId,
 };
 use crate::queue::{self, Queue, Repeat, Shuffle};
+use crate::scrobble;
 use crate::sources::Sources;
 use crate::stream::{self, Playback as Decoded};
 use crate::xrb;
@@ -56,10 +57,32 @@ const GLASS_HOVER: u32 = 0xffffff2a;
 /// renders, so the free helpers below can follow it.
 static AERO: AtomicBool = AtomicBool::new(false);
 static LIGHT: AtomicBool = AtomicBool::new(false);
+static STEREO98: AtomicBool = AtomicBool::new(false);
+
+fn stereo98() -> bool {
+    STEREO98.load(Ordering::Relaxed)
+}
 /// LARPlayer's own default font, built in: Libre Franklin (SIL Open Font License 1.1,
 /// assets/fonts/OFL.txt), a variable font from Thin to Black.
 pub const DEFAULT_FONT: &str = "Libre Franklin";
 const DEFAULT_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/LibreFranklin-VF.ttf");
+/// Stereo 98's default font when the user leaves font on "Default":
+/// MS Gothic on Windows (native system font), DotGothic16 on Linux/macOS (bundled, SIL OFL 1.1,
+/// assets/fonts/OFL-DotGothic16.txt).
+#[cfg(target_os = "windows")]
+const STEREO98_FONT: &str = "MS Gothic";
+#[cfg(not(target_os = "windows"))]
+const STEREO98_FONT: &str = "DotGothic16";
+const STEREO98_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/DotGothic16-Regular.ttf");
+
+/// Resolves the UI font family for the active theme when the user left font on "Default".
+fn active_font(settings: &Settings) -> String {
+    if settings.font == DEFAULT_FONT && settings.theme == Theme::Stereo98 {
+        STEREO98_FONT.to_string()
+    } else {
+        settings.font.clone()
+    }
+}
 /// The default font is in use, set each render like `AERO`: then nothing is bold, large
 /// text is Thin and smaller text Regular (`weight`).
 static DEFAULT_FONT_ON: AtomicBool = AtomicBool::new(false);
@@ -120,13 +143,14 @@ const DEFAULT_FRAME: Duration = Duration::from_millis(33);
 /// identical full-window redraws between.
 #[cfg(target_os = "macos")]
 const ALBUM_FRAME_MAC: Duration = Duration::from_millis(100);
-/// The theme's icon among the Discord app's art assets (assets/larplayer-*.svg). The ribbon's
-/// is registered there as `xmb`; upload it as `xrb` before changing the name here.
-fn theme_art(theme: Theme) -> &'static str {
+/// The theme's icons among the Discord app's art assets (`assets/discord/`):
+/// `(large_image fallback, circular small_image badge)`.
+fn theme_art(theme: Theme) -> (&'static str, &'static str) {
     match theme {
-        Theme::Album => "album",
-        Theme::Xrb => "xmb",
-        Theme::Aero => "aero",
+        Theme::Album => ("album", "album-circle"),
+        Theme::Xrb => ("xmb", "xrb-circle"),
+        Theme::Aero => ("aero", "aero-circle"),
+        Theme::Stereo98 => ("stereo98", "stereo98-circle"),
     }
 }
 
@@ -154,6 +178,7 @@ fn theme_icon(window: &Window, theme: Theme) {
         Theme::Aero => 2,
         Theme::Xrb => 3,
         Theme::Album => 4,
+        Theme::Stereo98 => 5,
     };
     // SAFETY: plain Win32 calls on our own window and module.
     unsafe {
@@ -1043,6 +1068,7 @@ enum View {
 mod navigation;
 mod shelves;
 mod soloist;
+mod stereo98;
 use shelves::ShelfScroll;
 
 enum List {
@@ -1265,6 +1291,13 @@ struct SettingsPane {
     tab: SettingsTab,
     filter: Entity<TextInput>,
     discord_app: Entity<TextInput>,
+    lb_url: Entity<TextInput>,
+    lb_token: Entity<TextInput>,
+    lb_status: SharedString,
+    lfm_key: Entity<TextInput>,
+    lfm_secret: Entity<TextInput>,
+    lfm_pending_token: Option<String>,
+    lfm_status: SharedString,
     names: Vec<SharedString>,
     font_menu: bool,
     /// The pointer is on the dropdown's button, whose own click toggles the menu.
@@ -1906,6 +1939,7 @@ struct Main {
     appended: Option<TrackId>,
     listening: ListeningTime,
     scrobbled: bool,
+    track_started_at: u64,
     settings: Settings,
     /// Volume to go back to when unmuting.
     unmuted: f32,
@@ -2073,7 +2107,14 @@ impl Main {
             appended: None,
             listening: ListeningTime::default(),
             scrobbled: false,
-            settings: Settings::load(),
+            track_started_at: 0,
+            settings: {
+                let mut s = Settings::load();
+                if std::env::var_os("LARPLAYER_STEREO98").is_some() {
+                    s.theme = Theme::Stereo98;
+                }
+                s
+            },
             unmuted: 1.0,
             volume_bounds: Rc::default(),
             seek_bounds: Rc::default(),
@@ -2123,8 +2164,11 @@ impl Main {
             np_lift: None,
             tap,
         };
-        if let Err(e) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(DEFAULT_FONT_DATA)]) {
-            eprintln!("default font: {e:#}");
+        if let Err(e) = cx.text_system().add_fonts(vec![
+            std::borrow::Cow::Borrowed(DEFAULT_FONT_DATA),
+            std::borrow::Cow::Borrowed(STEREO98_FONT_DATA),
+        ]) {
+            eprintln!("default fonts: {e:#}");
         }
         if !this.settings.font_file.is_empty()
             && let Err(e) = add_font_file(Path::new(&this.settings.font_file), cx)
@@ -2134,6 +2178,7 @@ impl Main {
         this.queue.repeat = this.settings.repeat;
         this.queue.set_shuffle(this.settings.shuffle);
         this.apply_volume();
+        scrobble::flush(&this.settings.scrobble);
         #[cfg(all(windows, test))]
         if screenshots::POSITION.get().is_some() {
             screenshots::prepare(&mut this, cx);
@@ -2527,6 +2572,45 @@ impl Main {
             error: None,
             busy: true,
         });
+        #[cfg(target_os = "windows")]
+        {
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move {
+                        let cookies = crate::youtube_webview::sign_in_interactive()?;
+                        let channels = crate::youtube::discover_channels(&cookies)?;
+                        Ok::<_, anyhow::Error>((cookies, channels))
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    let Some(login) = this.youtube_login.as_mut().filter(|l| l.seq == seq) else {
+                        return;
+                    };
+                    match result {
+                        Ok((cookies, channels)) => {
+                            let single = channels.len() == 1 && login.existing_source.is_none();
+                            let first = channels[0].clone();
+                            login.cookies = Some(cookies);
+                            login.channels = channels;
+                            if single {
+                                this.finish_youtube_channel(first, cx);
+                            } else {
+                                login.busy = false;
+                                cx.notify();
+                            }
+                        }
+                        Err(error) => {
+                            login.busy = false;
+                            login.error = Some(format!("{error:#}").into());
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "windows"))]
         match webview::Page::open(webview::Target {
             url: crate::youtube::LOGIN_URL.to_owned(),
             landing: "music.youtube.com".to_owned(),
@@ -5133,7 +5217,11 @@ impl Main {
             .flex()
             .flex_col()
             .gap_5()
-            .child(cover_box(cover, side))
+            .child(if stereo98() {
+                stereo98::jewel_case(cover, side)
+            } else {
+                cover_box(cover, side)
+            })
             // The heart ends the line under the cover, level with the song and artist.
             .child(
                 div()
@@ -5142,11 +5230,25 @@ impl Main {
                     .items_center()
                     .gap_4()
                     .child(about)
-                    .child(self.heart("np-like", song.starred.is_some(), 30., cx).when(aero(), |d| {
-                        let kind = if song.starred.is_some() { Control::Hearted } else { Control::Heart };
-                        let picture = kind.picture(Theme::Aero, 60, self.control_tint());
-                        d.relative().child(mark(picture, false, true))
-                    })),
+                    .child(
+                        self.heart("np-like", song.starred.is_some(), if stereo98() { 24. } else { 30. }, cx)
+                            .when(stereo98(), |d| {
+                                d.relative()
+                                    .w(px(46.))
+                                    .h(px(36.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(rgb(stereo98::FACE))
+                                    .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+                                    .child(stereo98::bevel_overlay(false))
+                            })
+                            .when(aero(), |d| {
+                                let kind = if song.starred.is_some() { Control::Hearted } else { Control::Heart };
+                                let picture = kind.picture(Theme::Aero, 60, self.control_tint());
+                                d.relative().child(mark(picture, false, true))
+                            }),
+                    ),
             )
             .child(
                 canvas(
@@ -5232,22 +5334,62 @@ impl Main {
                     .lyrics_pane(found.flatten(), window, cx)
                     .into_any_element(),
             },
-            NowPlayingTab::Visualizer => self.visualizer_pane(cx).into_any_element(),
+            NowPlayingTab::Visualizer => {
+                if stereo98() {
+                    self.stereo_visualizer().into_any_element()
+                } else {
+                    self.visualizer_pane(cx).into_any_element()
+                }
+            }
         };
-        let tabbed = div()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(self.now_playing_tabs(tab, cx))
-            .child(div().flex_1().min_h(px(0.)).flex().child(body));
+        let tabbed = if stereo98() {
+            let is_vis = tab == NowPlayingTab::Visualizer;
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(self.now_playing_tabs(tab, cx))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .bg(rgb(stereo98::FACE))
+                        .p(px(10.))
+                        .flex()
+                        .flex_col()
+                        .child(stereo98::bevel_overlay(false))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .p(px(2.))
+                                .bg(rgb(if is_vis { stereo98::LCD_BG } else { 0xffffff }))
+                                .flex()
+                                .child(stereo98::bevel_overlay(true))
+                                .child(body),
+                        ),
+                )
+        } else {
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(self.now_playing_tabs(tab, cx))
+                .child(div().flex_1().min_h(px(0.)).flex().child(body))
+        };
         div()
             .flex_1()
             .min_w(px(0.))
             .flex()
-            .p_8()
+            .when(!stereo98(), |d| d.p_8())
+            .when(stereo98(), |d| d.p_3())
             .child(column)
             .child(divider)
             .child(tabbed)
@@ -5294,6 +5436,50 @@ impl Main {
             (NowPlayingTab::Lyrics, "np-tab-lyrics", "Lyrics"),
             (NowPlayingTab::Visualizer, "np-tab-visualizer", "Visualizer"),
         ];
+        if stereo98() {
+            return div()
+                .flex()
+                .items_end()
+                .gap(px(2.))
+                .pl(px(2.))
+                .children(tabs.iter().map(|&(tab, id, label)| {
+                    let selected = tab == on;
+                    let tab_icon = match tab {
+                        NowPlayingTab::UpNext => {
+                            navigation::plain_icon(icons::Nav::Playlists, Theme::Stereo98, 16.)
+                                .into_any_element()
+                        }
+                        NowPlayingTab::Lyrics => {
+                            stereo_icon(icons::StereoIcon::Lyrics, 16.).into_any_element()
+                        }
+                        NowPlayingTab::Visualizer => {
+                            stereo_icon(icons::StereoIcon::Visualizer, 16.).into_any_element()
+                        }
+                    };
+                    div()
+                        .id(id)
+                        .relative()
+                        .px_3()
+                        .h(px(if selected { 30. } else { 26. }))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .bg(rgb(if selected { stereo98::FACE } else { 0xb4b4b4 }))
+                        .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(rgb(stereo98::INK))
+                        .when(selected, |d| d.font_weight(FontWeight::BOLD))
+                        .child(stereo98::bevel_overlay(false))
+                        .child(tab_icon)
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings.now_playing_tab = tab;
+                            this.save_settings(cx);
+                            cx.notify();
+                        }))
+                }));
+        }
         div()
             .flex()
             .items_center()
@@ -5325,7 +5511,7 @@ impl Main {
                             }))
                     })),
             )
-            .when(on == NowPlayingTab::Visualizer, |d| {
+            .when(on == NowPlayingTab::Visualizer && !stereo98(), |d| {
                 d.child(div().flex().flex_wrap().gap_1().text_xs().children(
                     config::ParticleShape::ALL.map(|shape| {
                         let name = shape.label();
@@ -5347,7 +5533,7 @@ impl Main {
     }
 
     fn visualizer_open(&self) -> bool {
-        self.view == View::NowPlaying
+        !stereo98() && self.view == View::NowPlaying
             && self.settings.now_playing_tab == NowPlayingTab::Visualizer
             && self.settings_pane.is_none()
             && self.editor.is_none()
@@ -5360,6 +5546,19 @@ impl Main {
             && self.spotify_login.is_none()
             && self.youtube_login.is_none()
             && self.soloist_setup.is_none()
+    }
+
+    fn stereo_visualizer(&self) -> impl IntoElement {
+        let pal = self.stereo_palette();
+        div().flex_1().size_full().bg(rgb(stereo98::LCD_BG)).child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    stereo98::paint_led_analyzer(bounds, pal, 24, 16, 16.0, false, window);
+                },
+            )
+            .size_full(),
+        )
     }
 
     fn visualizer_pane(&self, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -5480,9 +5679,9 @@ impl Main {
             .justify_center();
         let frame = || {
             div()
-                .w(relative(0.86))
+                .w(relative(if stereo98() { 0.96 } else { 0.86 }))
                 .max_w(px(960.))
-                .h(relative(0.74))
+                .h(relative(if stereo98() { 0.96 } else { 0.74 }))
                 .relative()
         };
         let Some(lyrics) = lyrics else {
@@ -5535,7 +5734,7 @@ impl Main {
         if let Some(overlay) = self.lyrics_overlay.clone() {
             use crate::mac_lyrics::LyricsStyle;
             let style = LyricsStyle {
-                font: self.settings.font.clone(),
+                font: active_font(&self.settings),
                 text: text(),
                 dim: dim(),
             };
@@ -5592,6 +5791,67 @@ impl Main {
             let soft = |t: f32| t * t * (3. - 2. * t);
             soft(a).min(soft(b))
         };
+        if stereo98() {
+            let pal = self.stereo_palette();
+            let s98_lines = lyrics.lines.iter().enumerate().map(|(ix, line)| {
+                let at = line.at;
+                let active = synced && Some(ix) == current;
+                let gap = line.text.trim().is_empty();
+                div()
+                    .id(("lyric", ix))
+                    .w_full()
+                    .px_3()
+                    .py(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .when(active, |d| {
+                        d.bg(pal.selection)
+                            .text_color(rgb(0xffffff))
+                            .font_weight(FontWeight::BOLD)
+                    })
+                    .when(!active, |d| d.text_color(rgb(stereo98::INK)))
+                    .when(synced, |d| {
+                        d.child(
+                            div()
+                                .w(px(46.))
+                                .flex_none()
+                                .text_xs()
+                                .text_color(if active { rgb(0xffffff) } else { rgb(0x686868) })
+                                .child(mmss(at.as_secs())),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_base()
+                            .child(if gap {
+                                if synced { "♪".to_string() } else { " ".to_string() }
+                            } else {
+                                line.text.clone()
+                            }),
+                    )
+                    .when(synced, |d| {
+                        d.cursor_pointer()
+                            .when(!active, |d| d.hover(|s| s.bg(rgb(0xeeeeee))))
+                            .on_click(cx.listener(move |this, _, _, cx| this.seek(at, cx)))
+                    })
+            });
+            return div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .id("lyrics")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.lyrics_scroll)
+                        .py_2()
+                        .children(s98_lines),
+                )
+                .child(self.scrollbar_overlay("lyrics-sb", self.lyrics_scroll.clone(), cx));
+        }
         let lines = lyrics.lines.iter().enumerate().map(|(ix, line)| {
             let at = line.at;
             let gap = line.text.trim().is_empty();
@@ -6211,13 +6471,29 @@ impl Main {
     }
 
     fn star_song(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(song) = self.detail.songs().get(ix) else { return };
-        self.toggle_field(LibraryField::Song(song.id.clone()), song.starred.is_some() as u8, 1, cx);
+        let Some(song) = self.detail.songs().get(ix).cloned() else { return };
+        let was_starred = song.starred.is_some();
+        self.toggle_field(LibraryField::Song(song.id.clone()), was_starred as u8, 1, cx);
+        scrobble::love(
+            &self.settings.scrobble,
+            song.id.source(),
+            &song.artist,
+            &song.title,
+            !was_starred,
+        );
     }
 
     fn star_current(&mut self, cx: &mut Context<Self>) {
-        let Some(song) = self.queue.current() else { return };
-        self.toggle_field(LibraryField::Song(song.id.clone()), song.starred.is_some() as u8, 1, cx);
+        let Some(song) = self.queue.current().cloned() else { return };
+        let was_starred = song.starred.is_some();
+        self.toggle_field(LibraryField::Song(song.id.clone()), was_starred as u8, 1, cx);
+        scrobble::love(
+            &self.settings.scrobble,
+            song.id.source(),
+            &song.artist,
+            &song.title,
+            !was_starred,
+        );
     }
 
     /// The artists by name, each opening their page; plain text when the source can't say who
@@ -6548,13 +6824,15 @@ impl Main {
         self.top_up_radio(cx);
         self.listening = ListeningTime::default();
         self.scrobbled = false;
+        self.track_started_at = scrobble::now_unix();
         self.prefetch = Prefetch::None;
-        if queue::should_scrobble(song.duration)
-            && let Some(provider) = self.sources.provider(song.id.source())
-        {
-            let id = song.id.clone();
-            cx.background_spawn(async move { provider.scrobble(&id, false) })
-                .detach();
+        if queue::should_scrobble(song.duration) {
+            scrobble::now_playing(&self.settings.scrobble, &song);
+            if let Some(provider) = self.sources.provider(song.id.source()) {
+                let id = song.id.clone();
+                cx.background_spawn(async move { provider.scrobble(&id, false) })
+                    .detach();
+            }
         }
         cx.notify();
     }
@@ -6645,11 +6923,13 @@ impl Main {
         if !self.scrobbled
             && queue::counts_as_played(song.duration, self.listening.heard.as_secs() as u32)
             && queue::should_scrobble(song.duration)
-            && let Some(provider) = self.sources.provider(song.id.source())
         {
             self.scrobbled = true;
-            let id = song.id.clone();
-            cx.background_spawn(async move { provider.scrobble(&id, true) }).detach();
+            scrobble::submit(&self.settings.scrobble, song, self.track_started_at);
+            if let Some(provider) = self.sources.provider(song.id.source()) {
+                let id = song.id.clone();
+                cx.background_spawn(async move { provider.scrobble(&id, true) }).detach();
+            }
         }
     }
 
@@ -6936,10 +7216,57 @@ impl Main {
             }
         })
         .detach();
+        let saved_lb_url = self.settings.scrobble.listenbrainz.url.clone();
+        let lb_url = cx.new(|cx| {
+            let mut input = TextInput::new(scrobble::LISTENBRAINZ_DEFAULT_URL, false, cx);
+            input.set_text(&saved_lb_url, cx);
+            input
+        });
+        cx.subscribe(&lb_url, |this, input, _: &InputEvent, cx| {
+            let url = input.read(cx).text().trim().to_owned();
+            if url != this.settings.scrobble.listenbrainz.url {
+                this.settings.scrobble.listenbrainz.url = url;
+                this.save_settings(cx);
+            }
+        })
+        .detach();
+        let saved_lb_token = scrobble::listenbrainz_token().unwrap_or_default();
+        let lb_token = cx.new(|cx| {
+            let mut input = TextInput::new("User token from listenbrainz.org/settings", true, cx);
+            input.set_text(&saved_lb_token, cx);
+            input
+        });
+        let saved_lfm_key = self.settings.scrobble.lastfm.api_key.clone();
+        let lfm_key = cx.new(|cx| {
+            let mut input = TextInput::new("Last.fm API key", false, cx);
+            input.set_text(&saved_lfm_key, cx);
+            input
+        });
+        cx.subscribe(&lfm_key, |this, input, _: &InputEvent, cx| {
+            let key = input.read(cx).text().trim().to_owned();
+            if key != this.settings.scrobble.lastfm.api_key {
+                this.settings.scrobble.lastfm.api_key = key;
+                this.save_settings(cx);
+            }
+        })
+        .detach();
+        let saved_lfm_secret = scrobble::lastfm_secret().unwrap_or_default();
+        let lfm_secret = cx.new(|cx| {
+            let mut input = TextInput::new("Last.fm shared secret", true, cx);
+            input.set_text(&saved_lfm_secret, cx);
+            input
+        });
         self.settings_pane = Some(SettingsPane {
             tab: SettingsTab::Appearance,
             filter,
             discord_app,
+            lb_url,
+            lb_token,
+            lb_status: SharedString::default(),
+            lfm_key,
+            lfm_secret,
+            lfm_pending_token: None,
+            lfm_status: SharedString::default(),
             names,
             font_menu: false,
             on_font_button: false,
@@ -6948,6 +7275,156 @@ impl Main {
             xrb_sliders: Default::default(),
             aero_sliders: Default::default(),
         });
+        cx.notify();
+    }
+
+    fn connect_listenbrainz(&mut self, cx: &mut Context<Self>) {
+        let Some(pane) = &mut self.settings_pane else { return };
+        let url = pane.lb_url.read(cx).text().trim().to_owned();
+        let token = pane.lb_token.read(cx).text().trim().to_owned();
+        pane.lb_status = "Validating token…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let user = scrobble::validate_listenbrainz(&url, &token)?;
+                    scrobble::save_listenbrainz_token(&token)?;
+                    Ok::<_, anyhow::Error>((url, user))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match res {
+                    Ok((url, user)) => {
+                        this.settings.scrobble.listenbrainz.url = if url.is_empty() {
+                            scrobble::LISTENBRAINZ_DEFAULT_URL.into()
+                        } else {
+                            url
+                        };
+                        this.settings.scrobble.listenbrainz.username = user.clone();
+                        this.settings.scrobble.listenbrainz.enabled = true;
+                        this.save_settings(cx);
+                        scrobble::flush(&this.settings.scrobble);
+                        if let Some(pane) = &mut this.settings_pane {
+                            pane.lb_status = format!("Connected as {user}").into();
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(pane) = &mut this.settings_pane {
+                            pane.lb_status = format!("{e:#}").into();
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn disconnect_listenbrainz(&mut self, cx: &mut Context<Self>) {
+        scrobble::clear_listenbrainz_token();
+        self.settings.scrobble.listenbrainz.enabled = false;
+        self.settings.scrobble.listenbrainz.username.clear();
+        self.save_settings(cx);
+        if let Some(pane) = &mut self.settings_pane {
+            pane.lb_token.update(cx, |i, cx| i.set_text("", cx));
+            pane.lb_status = "Disconnected".into();
+        }
+        cx.notify();
+    }
+
+    fn start_lastfm_auth(&mut self, cx: &mut Context<Self>) {
+        let Some(pane) = &mut self.settings_pane else { return };
+        let api_key = pane.lfm_key.read(cx).text().trim().to_owned();
+        let secret = pane.lfm_secret.read(cx).text().trim().to_owned();
+        pane.lfm_status = "Requesting Last.fm auth token…".into();
+        pane.lfm_pending_token = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let token = scrobble::lastfm_get_token(&api_key, &secret)?;
+                    scrobble::save_lastfm_secret(&secret)?;
+                    let url = scrobble::lastfm_auth_url(&api_key, &token);
+                    Ok::<_, anyhow::Error>((api_key, token, url))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match res {
+                    Ok((api_key, token, url)) => {
+                        this.settings.scrobble.lastfm.api_key = api_key;
+                        this.save_settings(cx);
+                        cx.open_url(&url);
+                        if let Some(pane) = &mut this.settings_pane {
+                            pane.lfm_pending_token = Some(token);
+                            pane.lfm_status =
+                                "Approve LARPlayer in your browser, then click Complete sign-in.".into();
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(pane) = &mut this.settings_pane {
+                            pane.lfm_status = format!("{e:#}").into();
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_lastfm_auth(&mut self, cx: &mut Context<Self>) {
+        let Some(pane) = &mut self.settings_pane else { return };
+        let Some(token) = pane.lfm_pending_token.clone() else { return };
+        let api_key = pane.lfm_key.read(cx).text().trim().to_owned();
+        let secret = pane.lfm_secret.read(cx).text().trim().to_owned();
+        pane.lfm_status = "Completing Last.fm sign-in…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let (sk, user) = scrobble::lastfm_get_session(&api_key, &secret, &token)?;
+                    scrobble::save_lastfm_secret(&secret)?;
+                    scrobble::save_lastfm_session(&sk)?;
+                    Ok::<_, anyhow::Error>(user)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match res {
+                    Ok(user) => {
+                        this.settings.scrobble.lastfm.username = user.clone();
+                        this.settings.scrobble.lastfm.enabled = true;
+                        this.save_settings(cx);
+                        scrobble::flush(&this.settings.scrobble);
+                        if let Some(pane) = &mut this.settings_pane {
+                            pane.lfm_pending_token = None;
+                            pane.lfm_status = format!("Connected as {user}").into();
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(pane) = &mut this.settings_pane {
+                            pane.lfm_status = format!("{e:#}").into();
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn disconnect_lastfm(&mut self, cx: &mut Context<Self>) {
+        scrobble::clear_lastfm_secrets();
+        self.settings.scrobble.lastfm.enabled = false;
+        self.settings.scrobble.lastfm.username.clear();
+        self.save_settings(cx);
+        if let Some(pane) = &mut self.settings_pane {
+            pane.lfm_pending_token = None;
+            pane.lfm_secret.update(cx, |i, cx| i.set_text("", cx));
+            pane.lfm_status = "Disconnected".into();
+        }
         cx.notify();
     }
 
@@ -7042,13 +7519,20 @@ impl Main {
             let names = this.font_names(cx);
             range
                 .map(|ix| {
-                    let (label, family): (SharedString, Option<SharedString>) = match ix {
-                        0 => ("Default".into(), Some(DEFAULT_FONT.into())),
-                        1 => ("System".into(), None),
-                        _ => (names[ix - 2].clone(), Some(names[ix - 2].clone())),
-                    };
-                    let current = family.as_deref().unwrap_or("") == this.settings.font;
-                    let pick = family.as_ref().map(|f| f.to_string()).unwrap_or_default();
+                    let (label, pick, preview): (SharedString, String, Option<SharedString>) =
+                        match ix {
+                            0 => (
+                                "Default".into(),
+                                DEFAULT_FONT.into(),
+                                Some(active_font(&this.settings).into()),
+                            ),
+                            1 => ("System".into(), String::new(), None),
+                            _ => {
+                                let name = names[ix - 2].clone();
+                                (name.clone(), name.to_string(), Some(name))
+                            }
+                        };
+                    let current = pick == this.settings.font;
                     div()
                         .id(("font", ix))
                         .h(px(30.))
@@ -7056,11 +7540,20 @@ impl Main {
                         .px_2()
                         .flex()
                         .items_center()
-                        .rounded_md()
+                        .when(!stereo98(), |d| d.rounded_md())
                         .cursor_pointer()
                         .hover(|s| s.bg(glass()))
-                        .when(current, |d| d.bg(glass()).text_color(this.accent))
-                        .when_some(family.clone(), |d, f| d.font_family(f))
+                        .when(current, |d| {
+                            if stereo98() {
+                                d.relative()
+                                    .bg(rgb(stereo98::LIGHT))
+                                    .text_color(rgb(stereo98::INK))
+                                    .child(stereo98::focus_rect_inset(1.))
+                            } else {
+                                d.bg(glass()).text_color(this.accent)
+                            }
+                        })
+                        .when_some(preview, |d, f| d.font_family(f))
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.set_font(pick.clone(), cx);
@@ -7112,7 +7605,7 @@ impl Main {
                     .cursor_pointer()
                     .hover(|s| s.bg(glass_hover()))
                     .when(!self.settings.font.is_empty(), |d| {
-                        d.font_family(self.settings.font.clone())
+                        d.font_family(active_font(&self.settings))
                     })
                     .child(div().flex_1().truncate().child(current))
                     .child(div().text_color(dim()).child("▾"))
@@ -7148,6 +7641,7 @@ impl Main {
                         (Theme::Album, "Default"),
                         (Theme::Xrb, "Ribbon"),
                         (Theme::Aero, "Aero"),
+                        (Theme::Stereo98, "Stereo 98"),
                     ]
                     .map(|(theme, label)| {
                         button(
@@ -7160,7 +7654,7 @@ impl Main {
                             }),
                         )
                         .when(self.settings.theme == theme, |d| {
-                            d.bg(glass_hover()).text_color(self.accent)
+                            selected_button(d, self.accent)
                         })
                     }),
                 ),
@@ -7188,6 +7682,15 @@ impl Main {
                 |s| &mut s.full_rate_unfocused,
                 cx,
             ))
+            .when(self.settings.theme == Theme::Stereo98, |d| {
+                d.child(self.tick_box(
+                    "stereo98-adaptive",
+                    "Adapt title bar and VFD colours to album cover",
+                    self.settings.stereo98.adaptive_colour,
+                    |s| &mut s.stereo98.adaptive_colour,
+                    cx,
+                ))
+            })
             .when(self.settings.theme == Theme::Album, |d| {
                 let look = self.settings.default_look;
                 d.child(div().mt_2().text_xs().text_color(dim()).child("Backdrop"))
@@ -7557,7 +8060,7 @@ impl Main {
                         }),
                     )
                     .when(self.settings.particles.shape == shape, |d| {
-                        d.bg(glass_hover()).text_color(self.accent)
+                        selected_button(d, self.accent)
                     })
                 }),
             ))
@@ -7681,7 +8184,7 @@ impl Main {
                         }),
                     )
                     .when(pane.tab == tab, |d| {
-                        d.bg(glass_hover()).text_color(self.accent)
+                        selected_button(d, self.accent)
                     })
                 }),
             );
@@ -7697,10 +8200,221 @@ impl Main {
             .flex_col()
             .gap_4()
             .pr_2();
+        let scrobbling = {
+            let lb = &self.settings.scrobble.listenbrainz;
+            let lfm = &self.settings.scrobble.lastfm;
+            let lb_connected = !lb.username.is_empty();
+            let lfm_connected = !lfm.username.is_empty();
+            let source_rows: Vec<_> = self
+                .sources
+                .list()
+                .into_iter()
+                .enumerate()
+                .map(|(ix, info)| {
+                    let id = info.id.clone();
+                    let allowed = self.settings.scrobble.allows_source(&id);
+                    let label = format!("{} ({})", info.name, info.kind.name());
+                    div()
+                        .id(("scrobble-src", ix))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .text_sm()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let list = &mut this.settings.scrobble.excluded_sources;
+                            if let Some(pos) = list.iter().position(|s| s == &id) {
+                                list.remove(pos);
+                            } else {
+                                list.push(id.clone());
+                            }
+                            this.save_settings(cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(!stereo98(), |d| d.rounded(px(3.)).bg(glass()))
+                                .when(stereo98(), |d| {
+                                    d.relative()
+                                        .bg(rgb(0xffffff))
+                                        .child(stereo98::bevel_overlay(true))
+                                })
+                                .text_xs()
+                                .child(if allowed { "✓" } else { "" }),
+                        )
+                        .child(label)
+                })
+                .collect();
+
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                // ListenBrainz
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_xs().text_color(dim()).child("ListenBrainz"))
+                        .child(self.tick_box(
+                            "scrobble-lb-enabled",
+                            "Scrobble to ListenBrainz (or compatible server)",
+                            lb.enabled,
+                            |s| &mut s.scrobble.listenbrainz.enabled,
+                            cx,
+                        ))
+                        .when(lb_connected, |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(dim())
+                                    .child(format!("Connected as {}", lb.username)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w(px(360.))
+                                .child(field("Server URL (default: api.listenbrainz.org)", pane.lb_url.clone())),
+                        )
+                        .child(
+                            div()
+                                .w(px(360.))
+                                .child(field("User token", pane.lb_token.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(button(
+                                    "lb-connect",
+                                    if lb_connected { "Re-validate & save" } else { "Connect ListenBrainz" },
+                                    cx.listener(|this, _, _, cx| this.connect_listenbrainz(cx)),
+                                ))
+                                .when(lb_connected, |d| {
+                                    d.child(button(
+                                        "lb-disconnect",
+                                        "Disconnect",
+                                        cx.listener(|this, _, _, cx| this.disconnect_listenbrainz(cx)),
+                                    ))
+                                }),
+                        )
+                        .when(!pane.lb_status.is_empty(), |d| {
+                            d.child(div().text_xs().text_color(dim()).child(pane.lb_status.clone()))
+                        }),
+                )
+                // Last.fm (BYOK)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(dim())
+                                .child("Last.fm (Bring Your Own API Key)"),
+                        )
+                        .child(self.tick_box(
+                            "scrobble-lfm-enabled",
+                            "Scrobble to Last.fm",
+                            lfm.enabled,
+                            |s| &mut s.scrobble.lastfm.enabled,
+                            cx,
+                        ))
+                        .child(self.tick_box(
+                            "scrobble-lfm-love",
+                            "Sync loved tracks to Last.fm when starring songs",
+                            lfm.love_sync,
+                            |s| &mut s.scrobble.lastfm.love_sync,
+                            cx,
+                        ))
+                        .when(lfm_connected, |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(dim())
+                                    .child(format!("Connected as {}", lfm.username)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w(px(360.))
+                                .child(field("API key", pane.lfm_key.clone())),
+                        )
+                        .child(
+                            div()
+                                .w(px(360.))
+                                .child(field("Shared secret", pane.lfm_secret.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .when(pane.lfm_pending_token.is_none(), |d| {
+                                    d.child(button(
+                                        "lfm-connect",
+                                        if lfm_connected { "Reconnect Last.fm" } else { "Connect Last.fm" },
+                                        cx.listener(|this, _, _, cx| this.start_lastfm_auth(cx)),
+                                    ))
+                                })
+                                .when(pane.lfm_pending_token.is_some(), |d| {
+                                    d.child(button(
+                                        "lfm-finish",
+                                        "Complete sign-in",
+                                        cx.listener(|this, _, _, cx| this.finish_lastfm_auth(cx)),
+                                    ))
+                                    .child(button(
+                                        "lfm-cancel",
+                                        "Cancel",
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(pane) = &mut this.settings_pane {
+                                                pane.lfm_pending_token = None;
+                                                pane.lfm_status = SharedString::default();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .when(lfm_connected, |d| {
+                                    d.child(button(
+                                        "lfm-disconnect",
+                                        "Disconnect",
+                                        cx.listener(|this, _, _, cx| this.disconnect_lastfm(cx)),
+                                    ))
+                                }),
+                        )
+                        .when(!pane.lfm_status.is_empty(), |d| {
+                            d.child(div().text_xs().text_color(dim()).child(pane.lfm_status.clone()))
+                        }),
+                )
+                // Per-source scrobble filter
+                .when(!source_rows.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(dim()).child("Sources to scrobble"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(dim())
+                                    .child("Uncheck any source that already scrobbles on its own (such as Navidrome or Spotify)."),
+                            )
+                            .children(source_rows),
+                    )
+                })
+        };
         let body = match pane.tab {
             SettingsTab::Appearance => body.child(theme).child(font),
             SettingsTab::Playback => body.child(lyrics).child(visualizer),
-            SettingsTab::Integrations => body.child(discord),
+            SettingsTab::Integrations => body.child(discord).child(scrobbling),
             SettingsTab::Shortcuts => body.child(self.shortcuts_view(cx)),
             SettingsTab::Interface => body.child(
                 div()
@@ -7769,7 +8483,7 @@ impl Main {
                                             cx.notify();
                                         }),
                                     )
-                                    .when(active, |d| d.bg(glass_hover()).text_color(self.accent))
+                                    .when(active, |d| selected_button(d, self.accent))
                                 }),
                             ),
                     )
@@ -8668,10 +9382,19 @@ impl Main {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .when(!stereo98(), |d| d.rounded_md())
                     .cursor_pointer()
                     .hover(|s| s.bg(glass()))
-                    .when(info.active, |d| d.bg(glass()).text_color(self.accent))
+                    .when(info.active, |d| {
+                        if stereo98() {
+                            d.relative()
+                                .bg(rgb(stereo98::LIGHT))
+                                .text_color(rgb(stereo98::INK))
+                                .child(stereo98::focus_rect_inset(1.))
+                        } else {
+                            d.bg(glass()).text_color(self.accent)
+                        }
+                    })
                     .child(div().flex_1().min_w(px(0.)).truncate().child(info.name))
                     .child(div().text_xs().text_color(dim()).child(info.kind.name()))
                     .when(info.problem.is_some(), |d| {
@@ -8860,10 +9583,19 @@ impl Main {
                 .id(id)
                 .px_2()
                 .py_px()
-                .rounded_md()
+                .when(!stereo98(), |d| d.rounded_md())
                 .cursor_pointer()
                 .hover(|s| s.bg(glass()))
-                .when(on, |d| d.bg(glass()).text_color(self.accent))
+                .when(on, |d| {
+                    if stereo98() {
+                        d.relative()
+                            .bg(rgb(stereo98::LIGHT))
+                            .text_color(rgb(stereo98::INK))
+                            .child(stereo98::focus_rect_inset(1.))
+                    } else {
+                        d.bg(glass()).text_color(self.accent)
+                    }
+                })
                 .child(label)
         };
         div()
@@ -9237,14 +9969,37 @@ impl Main {
                         let v_play = video.clone();
                         let v_queue = video.clone();
                         let v_pl = video.clone();
+                        let is_playing = playing.as_ref() == Some(&video.id);
+                        let is_s98 = stereo98();
+                        let video_title = if is_playing && is_s98 {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .child(stereo98::focused_song_name(video.title.clone()))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(dim())
+                                        .child(artist_album(&video.artist, &video.album)),
+                                )
+                        } else {
+                            two_lines(
+                                video.title.clone(),
+                                artist_album(&video.artist, &video.album),
+                            )
+                        };
                         div()
                             .w_full()
                             .flex()
                             .items_center()
                             .px_2()
-                            .rounded_md()
+                            .when(!is_s98, |d| d.rounded_md())
                             .hover(|s| s.bg(glass()))
-                            .when(playing.as_ref() == Some(&video.id), |d| {
+                            .when(is_playing && !is_s98, |d| {
                                 d.text_color(self.accent)
                             })
                             .child(
@@ -9268,10 +10023,7 @@ impl Main {
                                         let first = this.queue.play(list, start);
                                         this.play_song(first, cx);
                                     }))
-                                    .child(two_lines(
-                                        video.title.clone(),
-                                        artist_album(&video.artist, &video.album),
-                                    ))
+                                    .child(video_title)
                                     .child(div().text_color(dim()).child(mmss(video.duration as u64))),
                             )
                             .child(
@@ -9531,6 +10283,13 @@ impl Main {
             }))
     }
 
+    fn stereo_palette(&self) -> stereo98::StereoPalette {
+        stereo98::StereoPalette::from_accent(
+            self.backdrop.to.accent,
+            self.settings.stereo98.adaptive_colour,
+        )
+    }
+
     /// The theme's colour for its drawn controls.
     fn control_tint(&self) -> Hsla {
         match self.settings.theme {
@@ -9561,6 +10320,21 @@ impl Main {
     /// The faces of a shelf's back and on arrows: glass buttons, Ribbon's plain triangles, or in
     /// album colours a chevron like the sidebar's icons on the transport's plain disc.
     fn shelf_arrows(&self) -> [AnyElement; 2] {
+        if self.settings.theme == Theme::Stereo98 {
+            return [Control::Back, Control::On].map(|kind| {
+                div()
+                    .relative()
+                    .size(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(stereo98::FACE))
+                    .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+                    .child(stereo98::bevel_overlay(false))
+                    .child(self.control(kind, 18.))
+                    .into_any_element()
+            });
+        }
         let plain = self.settings.theme == Theme::Album;
         [Control::Back, Control::On].map(|kind| {
             let face = div().size(px(28.)).flex().items_center().justify_center().rounded_full();
@@ -10635,12 +11409,37 @@ impl Main {
             range.map(|ix| {
                 let song = &self.detail.songs()[ix];
                 let starred = song.starred.is_some();
+                let is_playing = playing.as_ref() == Some(&song.id);
+                let is_s98 = stereo98();
                 let source_badge = in_bucket.then(|| self.source_badge(song.id.source()));
                 let title = if show_album {
-                    two_lines(
-                        song.title.clone(),
-                        artist_album(&song.artist, &song.album),
-                    )
+                    if is_playing && is_s98 {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(stereo98::focused_song_name(song.title.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(dim())
+                                    .child(artist_album(&song.artist, &song.album)),
+                            )
+                    } else {
+                        two_lines(
+                            song.title.clone(),
+                            artist_album(&song.artist, &song.album),
+                        )
+                    }
+                } else if is_playing && is_s98 {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .child(stereo98::focused_song_name(song.title.clone()))
                 } else {
                     div()
                         .flex_1()
@@ -10653,14 +11452,15 @@ impl Main {
                 } else {
                     song.track.map(|t| t.to_string()).unwrap_or_default()
                 };
+                let love_color = if is_s98 { rgb(0xc2290a) } else { self.accent };
                 div()
                     .w_full()
                     .flex()
                     .items_center()
                     .px_2()
-                    .rounded_md()
+                    .when(!is_s98, |d| d.rounded_md())
                     .hover(|s| s.bg(glass()))
-                    .when(playing.as_ref() == Some(&song.id), |d| {
+                    .when(is_playing && !is_s98, |d| {
                         d.text_color(self.accent)
                     })
                     .child(
@@ -10668,8 +11468,8 @@ impl Main {
                             .id(("love", ix))
                             .w(px(22.))
                             .cursor_pointer()
-                            .text_color(if starred { self.accent } else { dim() })
-                            .hover(|s| s.text_color(self.accent))
+                            .text_color(if starred { love_color } else { dim() })
+                            .hover(move |s| s.text_color(love_color))
                             .child(if starred { "♥" } else { "♡" })
                             .on_click(cx.listener(move |this, _, _, cx| this.star_song(ix, cx))),
                     )
@@ -10902,6 +11702,9 @@ impl Main {
     }
 
     fn player_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.settings.theme == Theme::Stereo98 {
+            return self.stereo98_player_bar(cx).into_any_element();
+        }
         let song = self.queue.current().cloned();
         let cover = song.as_ref().and_then(|s| s.cover.clone());
         let cover = self.cover(cover.as_ref(), 52., cx);
@@ -11170,6 +11973,492 @@ impl Main {
                             }),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// Authentic Windows 98 hi-fi stereo deck + sunken status bar for `Theme::Stereo98`.
+    fn stereo98_player_bar(&mut self, cx: &mut Context<Self>) -> Div {
+        let song = self.queue.current().cloned();
+        let (position, playing) = self.playback();
+        let pos = position.as_secs();
+        let live = self.audio.as_ref().is_some_and(|audio| audio.live.is_some());
+        let pal = self.stereo_palette();
+
+        let (title, artist, elapsed_str, total_str, progress) = match &song {
+            Some(s) => {
+                let at = self
+                    .scrub
+                    .map_or(pos, |share| (share * s.duration as f32) as u64);
+                let title = if self.loading.is_some() {
+                    format!("Loading {}…", s.title)
+                } else {
+                    s.title.clone()
+                };
+                let elapsed = if live { "00:00".into() } else { mmss(at) };
+                let total = if live {
+                    "LIVE".into()
+                } else if s.duration > 0 {
+                    mmss(s.duration as u64)
+                } else {
+                    "--:--".into()
+                };
+                let prog = if live || s.duration == 0 {
+                    0.
+                } else {
+                    self.scrub.unwrap_or(pos as f32 / s.duration as f32)
+                };
+                (title, s.artist.clone(), elapsed, total, prog.clamp(0., 1.))
+            }
+            None => (
+                "No track loaded".into(),
+                "LARPlayer".into(),
+                "00:00".into(),
+                "0:00".into(),
+                0.,
+            ),
+        };
+
+        let up_next_count = self.queue.up_next().len();
+        let level = self.settings.volume;
+        let vol_label = if level == 0. {
+            "Muted".to_string()
+        } else {
+            format!("{:.0}%", level * 100.)
+        };
+        let source_name = self
+            .sources
+            .active_label(self.settings.show_source_name)
+            .unwrap_or_else(|| "Local library".into());
+        let status_left = if song.is_none() {
+            format!("Ready - {source_name}")
+        } else if playing {
+            format!("Playing - {source_name}")
+        } else {
+            format!("Paused - {source_name}")
+        };
+        let queue_len = self.queue.up_next().len() + usize::from(song.is_some());
+        let track_status = if song.is_some() {
+            format!("Track 01 of {queue_len:02}")
+        } else {
+            "No tracks".into()
+        };
+
+        let s98_thumb = |share: f32| {
+            div()
+                .absolute()
+                .top(px(-5.))
+                .left(relative(share.clamp(0., 1.)))
+                .ml(px(-5.))
+                .w(px(10.))
+                .h(px(18.))
+                .bg(rgb(stereo98::FACE))
+                .child(stereo98::bevel_overlay(false))
+        };
+
+        let s98_transport_btn = |id: &'static str, kind: Glyph, active: bool, col: Rgba| {
+            div()
+                .id(id)
+                .relative()
+                .w(px(44.))
+                .h(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(rgb(if active { stereo98::LIGHT } else { stereo98::FACE }))
+                .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+                .child(stereo98::bevel_overlay(active))
+                .child(glyph(kind, 15., col))
+        };
+
+        let shuffle_on = self.queue.shuffle() != Shuffle::Off;
+        let shuffle_label = match self.queue.shuffle() {
+            Shuffle::Off => "Shuffle",
+            Shuffle::Tracks => "Shuffle",
+            Shuffle::Albums => "Shuf Alb",
+        };
+        let repeat_on = self.queue.repeat != Repeat::None;
+        let repeat_label = match self.queue.repeat {
+            Repeat::None => "Repeat",
+            Repeat::All => "Repeat All",
+            Repeat::Track => "Repeat 1",
+        };
+
+        let seek_bounds = self.seek_bounds.clone();
+        let vol_bounds = self.volume_bounds.clone();
+
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(stereo98::FACE))
+            .child(stereo98::groove())
+            // Seek slider row
+            .child(
+                div()
+                    .px_3()
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .relative()
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .child(self.bar(progress, 8.))
+                            .when(!live, |d| {
+                                d.child(
+                                    div()
+                                        .id("seek")
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .child(
+                                            canvas(move |b, _, _| seek_bounds.set(b), |_, _, _, _| {})
+                                                .absolute()
+                                                .size_full(),
+                                        )
+                                        .child(div().relative().w_full().h(px(8.)).child(s98_thumb(progress)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                                this.scrub = Some(this.seek_share(e.position.x));
+                                                this.drag = Some(Rc::new(
+                                                    |this: &mut Main, pos, cx: &mut Context<Main>| {
+                                                        this.scrub = Some(this.seek_share(pos.x));
+                                                        cx.notify();
+                                                    },
+                                                ));
+                                                cx.notify();
+                                            }),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(44.))
+                            .flex_none()
+                            .text_right()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(stereo98::INK))
+                            .child(total_str.clone()),
+                    ),
+            )
+            // Main stereo deck row
+            .child(
+                div()
+                    .px_3()
+                    .pb(px(8.))
+                    .flex()
+                    .items_stretch()
+                    .gap_3()
+                    // Left transport cluster
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(3.))
+                                    .child(
+                                        s98_transport_btn("prev", Glyph::Prev, false, rgb(stereo98::INK))
+                                            .on_click(cx.listener(|this, _, _, cx| this.prev(cx))),
+                                    )
+                                    .child(
+                                        s98_transport_btn(
+                                            "play",
+                                            if playing { Glyph::Pause } else { Glyph::Play },
+                                            playing,
+                                            pal.selection,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
+                                    )
+                                    .child(
+                                        s98_transport_btn("next", Glyph::Next, false, rgb(stereo98::INK))
+                                            .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .id("shuffle")
+                                            .relative()
+                                            .flex_1()
+                                            .h(px(26.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(rgb(stereo98::INK))
+                                            .when(shuffle_on, |d| d.font_weight(FontWeight::BOLD))
+                                            .bg(rgb(if shuffle_on { stereo98::LIGHT } else { stereo98::FACE }))
+                                            .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+                                            .child(stereo98::bevel_overlay(shuffle_on))
+                                            .child(shuffle_label)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let mode = this.queue.shuffle().cycle();
+                                                this.set_shuffle(mode, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("repeat")
+                                            .relative()
+                                            .flex_1()
+                                            .h(px(26.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(rgb(stereo98::INK))
+                                            .when(repeat_on, |d| d.font_weight(FontWeight::BOLD))
+                                            .bg(rgb(if repeat_on { stereo98::LIGHT } else { stereo98::FACE }))
+                                            .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+                                            .child(stereo98::bevel_overlay(repeat_on))
+                                            .child(repeat_label)
+                                            .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx))),
+                                    ),
+                            ),
+                    )
+                    // Center dark VFD / LCD display
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(280.))
+                            .h(px(66.))
+                            .bg(rgb(stereo98::LCD_BG))
+                            .px_4()
+                            .py_2()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(stereo98::bevel_overlay(true))
+                            .child(stereo98::vfd_clock(elapsed_str, pal))
+                            .child(div().w(px(2.)).h(px(44.)).flex_none().bg(pal.led_dim))
+                            .child(
+                                div()
+                                    .id("now-playing-title")
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(2.))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.show_now_playing(cx)))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(pal.led)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(pal.led)
+                                            .opacity(0.82)
+                                            .child(artist),
+                                    ),
+                            )
+                            .child(div().w(px(2.)).h(px(44.)).flex_none().bg(pal.led_dim))
+                            .child(
+                                div()
+                                    .w(px(164.))
+                                    .h(px(46.))
+                                    .flex_none()
+                                    .child(
+                                        canvas(
+                                            |_, _, _| {},
+                                            move |bounds, _, window, _| {
+                                                stereo98::paint_led_analyzer(
+                                                    bounds, pal, 18, 8, 2.0, true, window,
+                                                );
+                                            },
+                                        )
+                                        .size_full(),
+                                    ),
+                            ),
+                    )
+                    // Right volume + up next cluster
+                    .child(
+                        div()
+                            .w(px(210.))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(30.))
+                                    .child(
+                                        div()
+                                            .id("mute")
+                                            .flex_none()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)))
+                                            .child(stereo_icon(
+                                                if level == 0. {
+                                                    icons::StereoIcon::Muted
+                                                } else {
+                                                    icons::StereoIcon::Speaker
+                                                },
+                                                22.,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("volume")
+                                            .relative()
+                                            .flex_1()
+                                            .h(px(18.))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .child(
+                                                canvas(move |b, _, _| vol_bounds.set(b), |_, _, _, _| {})
+                                                    .absolute()
+                                                    .size_full(),
+                                            )
+                                            .child(self.bar(level, 8.))
+                                            .child(div().absolute().inset_0().flex().items_center().child(
+                                                div().relative().w_full().h(px(8.)).child(s98_thumb(level)),
+                                            ))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                                    this.drag = Some(Rc::new(
+                                                        |this: &mut Main, pos, cx: &mut Context<Main>| {
+                                                            this.set_volume_at(pos.x, cx)
+                                                        },
+                                                    ));
+                                                    this.set_volume_at(e.position.x, cx)
+                                                }),
+                                            )
+                                            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                                                this.set_volume(
+                                                    this.settings.volume + volume_step(e.delta),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("volume-level")
+                                            .w(px(38.))
+                                            .flex_none()
+                                            .text_right()
+                                            .text_xs()
+                                            .text_color(rgb(stereo98::INK))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)))
+                                            .child(vol_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("s98-up-next-btn")
+                                    .relative()
+                                    .h(px(30.))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(6.))
+                                    .cursor_pointer()
+                                    .bg(rgb(stereo98::FACE))
+                                    .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+                                    .text_xs()
+                                    .text_color(rgb(stereo98::INK))
+                                    .child(stereo98::bevel_overlay(false))
+                                    .child(navigation::plain_icon(icons::Nav::Playlists, Theme::Stereo98, 16.))
+                                    .child(format!("Up next ({up_next_count} tracks)"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.now_playing_tab = NowPlayingTab::UpNext;
+                                        this.show_now_playing(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            // Classic Windows 98 status bar
+            .child(
+                div()
+                    .px(px(4.))
+                    .pb(px(3.))
+                    .pt(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_xs()
+                    .text_color(rgb(stereo98::INK))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px_2()
+                            .py(px(2.))
+                            .truncate()
+                            .child(stereo98::thin_sunken_overlay())
+                            .child(status_left),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(130.))
+                            .flex_none()
+                            .px_2()
+                            .py(px(2.))
+                            .truncate()
+                            .child(stereo98::thin_sunken_overlay())
+                            .child(track_status),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(76.))
+                            .flex_none()
+                            .px_2()
+                            .py(px(2.))
+                            .truncate()
+                            .child(stereo98::thin_sunken_overlay())
+                            .child(total_str),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(120.))
+                            .flex_none()
+                            .px_2()
+                            .py(px(2.))
+                            .truncate()
+                            .child(stereo98::thin_sunken_overlay())
+                            .child("Stereo 98"),
+                    ),
+            )
     }
 
     /// The PS3 music player's controls, for the XRB theme, in its flat grey icons: repeat,
@@ -11396,6 +12685,17 @@ impl Main {
                 .child(fill.bg(self.aero_fill())),
             Theme::Xrb => xrb_groove(track.h(px(8.))).child(fill.bg(xrb_fill())),
             Theme::Album => track.h(px(thin)).bg(glass()).child(fill.bg(self.accent)),
+            Theme::Stereo98 => {
+                let pal = self.stereo_palette();
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(8.))
+                    .bg(rgb(stereo98::FACE))
+                    .p(px(2.))
+                    .child(stereo98::bevel_overlay(true))
+                    .child(div().h_full().w(relative(value.clamp(0., 1.))).bg(pal.selection))
+            }
         }
     }
 
@@ -11705,8 +13005,11 @@ impl Render for Main {
                 overlay.borrow_mut().hide();
             }
         }
-        let is_light = self.settings.theme == Theme::Album
-            && self.settings.default_look.tone == DefaultTone::Light;
+        let is_stereo98 = self.settings.theme == Theme::Stereo98;
+        let is_light = is_stereo98
+            || (self.settings.theme == Theme::Album
+                && self.settings.default_look.tone == DefaultTone::Light);
+        STEREO98.store(is_stereo98, Ordering::Relaxed);
         AERO.store(self.settings.theme == Theme::Aero, Ordering::Relaxed);
         LIGHT.store(is_light, Ordering::Relaxed);
         icons::LIGHT_ICONS.store(is_light, Ordering::Relaxed);
@@ -11714,7 +13017,10 @@ impl Render for Main {
         if aero() {
             icons::AERO_HUE.store((self.aero_hue() * 360.).round() as u16, Ordering::Relaxed);
         }
-        DEFAULT_FONT_ON.store(self.settings.font == DEFAULT_FONT, Ordering::Relaxed);
+        DEFAULT_FONT_ON.store(
+            self.settings.font == DEFAULT_FONT && self.settings.theme != Theme::Stereo98,
+            Ordering::Relaxed,
+        );
         COVERS.with_borrow_mut(Vec::clear);
         BUBBLE_PANES.with_borrow_mut(Vec::clear);
         #[cfg(windows)]
@@ -11742,7 +13048,8 @@ impl Render for Main {
                 album: s.album.clone(),
                 position: position.as_secs(),
                 duration: s.duration.into(),
-                art: theme_art(self.settings.theme),
+                art: theme_art(self.settings.theme).0,
+                small_art: theme_art(self.settings.theme).1,
             }),
             source,
         );
@@ -11791,7 +13098,7 @@ impl Render for Main {
                 .text_color(text())
                 .text_sm()
                 .when(!self.settings.font.is_empty(), |d| {
-                    d.font_family(self.settings.font.clone())
+                    d.font_family(active_font(&self.settings))
                 });
         if let Some(waiting) = self.connecting {
             return root.child(
@@ -12077,6 +13384,7 @@ impl Shell {
                 main.settings.theme = match mode.as_str() {
                     "xrb" | "verify" | "display" => Theme::Xrb,
                     "aero" | "aero-display" | "soap" | "soap-display" => Theme::Aero,
+                    "stereo98" => Theme::Stereo98,
                     _ => Theme::Album,
                 };
             });
@@ -12264,8 +13572,10 @@ impl Shell {
                             }
                             // With its own layer the backdrop needs no GPUI redraws at all;
                             // the fallback draws at the rate the washes actually change.
-                            Theme::Album => {
-                                return if this.backdrop_external {
+                            Theme::Album | Theme::Stereo98 => {
+                                return if this.backdrop_external && settings.theme == Theme::Album {
+                                    TICK
+                                } else if settings.theme == Theme::Stereo98 {
                                     TICK
                                 } else {
                                     ALBUM_FRAME_MAC
@@ -12297,6 +13607,15 @@ impl Shell {
                                 DEFAULT_FRAME
                             } else {
                                 ALBUM_FRAME
+                            }
+                        }
+                        Theme::Stereo98 => {
+                            let (_, playing) = main.playback();
+                            let active = !settings.pause_unfocused || window.is_window_active();
+                            if active && (playing || stereo98::analyzer_active()) {
+                                Duration::from_millis(33)
+                            } else {
+                                TICK
                             }
                         }
                         _ => DEFAULT_FRAME,
@@ -12719,6 +14038,14 @@ impl Shell {
                         BUBBLE_FRAME
                     }
                 }
+                Theme::Stereo98 => {
+                    let (_, playing) = main.playback();
+                    if playing || stereo98::analyzer_active() {
+                        Duration::from_millis(33)
+                    } else {
+                        TICK
+                    }
+                }
             };
             let now = Instant::now();
             if theme_due > Duration::ZERO
@@ -12731,6 +14058,15 @@ impl Shell {
         }
         if main.settings.theme == Theme::Aero {
             return self.tick_aero(window, cx);
+        }
+        if main.settings.theme == Theme::Stereo98 {
+            let (_, playing) = main.playback();
+            let active = !main.settings.pause_unfocused || window.is_window_active();
+            if active && (playing || stereo98::analyzer_active()) {
+                stereo98::step_analyzer(&main.tap, playing);
+                cx.notify();
+            }
+            return;
         }
         if main.settings.theme != Theme::Xrb {
             if !palette::is_neutral(&main.backdrop.to) && !underlay_drives {
@@ -12942,7 +14278,7 @@ impl Shell {
                     let c = xrb::own(main.settings.xrb).unwrap_or(accent);
                     (c.h, (c.s / 0.5).min(1.0))
                 }
-                Theme::Album => (accent.h, (accent.s / 0.5).min(1.0)),
+                Theme::Album | Theme::Stereo98 => (accent.h, (accent.s / 0.5).min(1.0)),
             }
         } else {
             (look.hue, 1.0)
@@ -13226,8 +14562,11 @@ impl Render for Shell {
             .update(cx, |main, cx| main.backdrop_scene(window, cx));
         let (theme, xrb, look, aero_look, pause) = {
             let settings = &self.main.read(cx).settings;
-            let is_light = settings.theme == Theme::Album
-                && settings.default_look.tone == DefaultTone::Light;
+            let is_stereo98 = settings.theme == Theme::Stereo98;
+            let is_light = is_stereo98
+                || (settings.theme == Theme::Album
+                    && settings.default_look.tone == DefaultTone::Light);
+            STEREO98.store(is_stereo98, Ordering::Relaxed);
             LIGHT.store(is_light, Ordering::Relaxed);
             icons::LIGHT_ICONS.store(is_light, Ordering::Relaxed);
             (
@@ -13411,7 +14750,7 @@ impl Render for Shell {
         let (shown, washes) = (self.shown.clone(), self.washes.clone());
         let xrb_washes = washes.clone();
         let main = self.main.read(cx);
-        let font = main.settings.font.clone();
+        let font = active_font(&main.settings);
         let blending = main.backdrop.since.elapsed() < Backdrop::BLEND;
         #[cfg(windows)]
         let aero_parts = self.aero_parts(aero_look.is_some_and(|l| !l.glass));
@@ -13431,7 +14770,9 @@ impl Render for Shell {
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
-                            if aero_look.is_some() {
+                            if stereo98() {
+                                window.paint_quad(fill(bounds, rgb(0xc0c0c0)));
+                            } else if aero_look.is_some() {
                                 aero::paint(under.as_ref(), back, bounds, window);
                             } else if let Some((top, bottom)) = xrb_gradient {
                                 window.paint_quad(fill(
@@ -13822,50 +15163,80 @@ const TITLE_H: f32 = 32.;
 /// Windows which parts are the drag area and the caption buttons, so dragging, snapping,
 /// double-click to maximise and the buttons themselves all behave natively.
 fn title_bar(_window: &Window, aero_hue: Option<f32>, main: Entity<Main>, cx: &App) -> impl IntoElement {
-    let settings = &main.read(cx).settings;
+    let main_ref = main.read(cx);
+    let settings = &main_ref.settings;
+    let is_s98 = settings.theme == Theme::Stereo98;
+    let pal = is_s98.then(|| main_ref.stereo_palette());
+    let win_title = if is_s98 {
+        match main_ref.queue.current() {
+            Some(song) => format!("LARPlayer - {} - {}", song.artist, song.title),
+            None => "LARPlayer".to_string(),
+        }
+    } else {
+        "LARPlayer".to_string()
+    };
     let expanded = settings.sidebar == SidebarMode::Full;
     let toggle = if expanded { icons::Nav::Collapse } else { icons::Nav::Expand };
     let bar = div()
         .h(px(TITLE_H))
         .flex_none()
+        .when_some(pal, |d, p| {
+            d.bg(gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(p.title_left, 0.),
+                gpui::linear_color_stop(p.title_right, 1.),
+            ))
+            .px_1()
+        })
         // Under Aero, the main area's smoke carries on up through the title strip.
         .when(aero_hue.is_some(), |d| d.bg(gpui::hsla(0., 0., 0., 1. - MAIN_SMOKE)))
         .flex()
         .items_center()
         // The sidebar's toggle, beside where macOS draws its traffic lights. Outside the
-        // drag area, which would swallow its clicks.
-        .child(
-            div()
-                .id("sidebar-toggle")
-                .ml(px(if cfg!(target_os = "macos") { 76. } else { 6. }))
-                .w(px(32.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .text_color(dim())
-                .cursor_pointer()
-                .hover(|s| s.bg(glass()).text_color(text()))
-                .child(navigation::plain_icon(toggle, settings.theme, 17.))
-                .tooltip(navigation::tip(if expanded { "Collapse sidebar" } else { "Expand sidebar" }))
-                .on_click(move |_, _, cx| main.update(cx, |main, cx| main.toggle_sidebar(cx))),
-        )
+        // drag area, which would swallow its clicks. Stereo 98 places it inside the sidebar
+        // rail instead to keep the Win98 titlebar clean.
+        .when(!is_s98, |d| {
+            d.child(
+                div()
+                    .id("sidebar-toggle")
+                    .relative()
+                    .ml(px(if cfg!(target_os = "macos") { 76. } else { 6. }))
+                    .w(px(32.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .hover(|s| s.bg(glass()).text_color(text()))
+                    .text_color(dim())
+                    .cursor_pointer()
+                    .child(navigation::plain_icon(toggle, settings.theme, 17.))
+                    .tooltip(navigation::tip(if expanded { "Collapse sidebar" } else { "Expand sidebar" }))
+                    .on_click(move |_, _, cx| main.update(cx, |main, cx| main.toggle_sidebar(cx))),
+            )
+        })
         // Only the strip itself drags. A Drag area that contains the caption buttons would
         // swallow their clicks: GPUI reports the first (outer) control area it finds.
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.))
                 .h_full()
                 .flex()
                 .items_center()
+                .gap(px(6.))
+                .pl(px(if is_s98 && !cfg!(target_os = "macos") { 4. } else { 6. }))
+                .when(is_s98 && cfg!(target_os = "macos"), |d| d.pl(px(76.)))
                 .window_control_area(WindowControlArea::Drag)
                 .child(
                     div()
-                        .pl(px(6.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
                         .text_xs()
-                        .text_color(dim())
-                        .child("LARPlayer"),
+                        .when(is_s98, |d| d.font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)))
+                        .when(!is_s98, |d| d.text_color(dim()))
+                        .child(win_title),
                 ),
         );
     #[cfg(windows)]
@@ -13873,9 +15244,16 @@ fn title_bar(_window: &Window, aero_hue: Option<f32>, main: Entity<Main>, cx: &A
         use icons::caption::{Button, Style};
         let style = Style::from_settings(settings, aero_hue);
         let middle = if _window.is_maximized() { Button::Restore } else { Button::Maximize };
-        bar.child(caption_button(Button::Minimize, style))
-            .child(caption_button(middle, style))
-            .child(caption_button(Button::Close, style))
+        bar.child(
+            div()
+                .flex()
+                .items_center()
+                .h_full()
+                .when(is_s98, |d| d.gap(px(2.)).pr(px(2.)))
+                .child(caption_button(Button::Minimize, style))
+                .child(caption_button(middle, style))
+                .child(caption_button(Button::Close, style)),
+        )
     };
     bar
 }
@@ -13912,6 +15290,19 @@ fn caption_button(button: icons::caption::Button, style: icons::caption::Style) 
     .flex_none()
 }
 
+/// One of Stereo 98's extra pixel-art UI icons (tabs, speaker).
+fn stereo_icon(kind: icons::StereoIcon, side: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let pixels = (side * window.scale_factor()).round().max(1.) as u32;
+            icons::paint(bounds, kind.image(pixels), window);
+        },
+    )
+    .size(px(side))
+    .flex_none()
+}
+
 /// Registers a font file with GPUI; returns the families it added (none if already installed).
 fn add_font_file(path: &Path, cx: &App) -> Result<Vec<String>> {
     let before: HashSet<String> = cx.text_system().all_font_names().into_iter().collect();
@@ -13925,12 +15316,34 @@ fn add_font_file(path: &Path, cx: &App) -> Result<Vec<String>> {
         .collect())
 }
 
+fn selected_button(d: Stateful<Div>, accent: Rgba) -> Stateful<Div> {
+    if stereo98() {
+        d.relative()
+            .bg(rgb(stereo98::LIGHT))
+            .text_color(rgb(stereo98::INK))
+            .child(stereo98::bevel_overlay(true))
+            .child(stereo98::focus_rect_inset(3.))
+    } else {
+        d.bg(glass_hover()).text_color(accent)
+    }
+}
+
 fn button(
     id: &'static str,
     label: &'static str,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let button = div().id(id).px_3().py_1().cursor_pointer();
+    if stereo98() {
+        return button
+            .relative()
+            .bg(rgb(stereo98::FACE))
+            .text_color(rgb(stereo98::INK))
+            .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+            .child(stereo98::bevel_overlay(false))
+            .child(label)
+            .on_click(on_click);
+    }
     if !aero() {
         return button
             .rounded_md()
@@ -14006,6 +15419,17 @@ fn filter_pill(
         .py(px(3.))
         .text_xs()
         .cursor_pointer();
+    if stereo98() {
+        return pill
+            .relative()
+            .bg(rgb(if on { stereo98::LIGHT } else { stereo98::FACE }))
+            .text_color(rgb(stereo98::INK))
+            .hover(|s| s.bg(rgb(stereo98::FACE_HOVER)))
+            .child(stereo98::bevel_overlay(on))
+            .when(on, |d| d.child(stereo98::focus_rect_inset(3.)))
+            .child(label)
+            .on_click(on_click);
+    }
     if !aero() {
         return pill
             .rounded_md()
@@ -14491,7 +15915,9 @@ fn light() -> bool {
 
 /// Text colours: under Aero white and near-white, as the wallpaper behind can be bright.
 fn text() -> Rgba {
-    rgb(if aero() {
+    rgb(if stereo98() {
+        0x101010
+    } else if aero() {
         0xffffff
     } else if light() {
         LIGHT_TEXT
@@ -14501,7 +15927,9 @@ fn text() -> Rgba {
 }
 
 fn dim() -> Rgba {
-    rgb(if aero() {
+    rgb(if stereo98() {
+        0x494949
+    } else if aero() {
         0xd6e2ea
     } else if light() {
         LIGHT_DIM
@@ -14535,7 +15963,9 @@ fn glass_hover() -> Rgba {
 /// they're glass: the wallpaper shows through, under a sheen brightest at the top.
 /// ponytail: no blur behind the glass; GPUI can't blur what's under an element.
 fn surface(color: u32) -> gpui::Background {
-    if aero() {
+    if stereo98() {
+        rgb(0xc0c0c0).into()
+    } else if aero() {
         gpui::linear_gradient(180., stop(0xffffff2e, 0.), stop(0x00000047, 1.))
     } else if light() {
         let base = if color == SIDEBAR { LIGHT_SIDEBAR } else { LIGHT_PANEL };
@@ -14548,7 +15978,9 @@ fn surface(color: u32) -> gpui::Background {
 /// Menus, dialogs and sign-in cards: solid, or under Aero, smoky glass subtly tinted to
 /// the wallpaper/album hue so it stays readable over any wallpaper.
 fn panel() -> gpui::Background {
-    if aero() {
+    if stereo98() {
+        rgb(0xc0c0c0).into()
+    } else if aero() {
         gpui::linear_gradient(
             180.,
             gpui::linear_color_stop(aero_tint(0.24, 0.28, 0.94), 0.),
@@ -15221,5 +16653,20 @@ mod memory_cache_tests {
         assert!(lyrics.entries.len() <= LyricsCache::LIMIT);
         assert!(lyrics.get(&TrackId::new(src.clone(), "0")).is_none());
         assert!(lyrics.get(&TrackId::new(src, "39")).is_some());
+    }
+
+    #[test]
+    fn active_font_uses_os_default_for_stereo98() {
+        let mut settings = Settings::default();
+        assert_eq!(active_font(&settings), DEFAULT_FONT);
+
+        settings.theme = Theme::Stereo98;
+        #[cfg(target_os = "windows")]
+        assert_eq!(active_font(&settings), "MS Gothic");
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(active_font(&settings), "DotGothic16");
+
+        settings.font = "Custom Font".into();
+        assert_eq!(active_font(&settings), "Custom Font");
     }
 }

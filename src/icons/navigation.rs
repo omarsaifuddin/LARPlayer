@@ -87,14 +87,14 @@ impl Nav {
         }
     }
 
-    /// The two drawn sets: Aero's glass, and Ribbon's solid shapes with their details cut out.
-    fn drawn(self, aero: bool) -> &'static str {
+    /// The drawn sets: Aero's glass, Ribbon's solid shapes, and Stereo 98's pixel-art SVGs.
+    fn drawn(self, theme: Theme) -> &'static str {
         macro_rules! svg {
             ($name:literal) => {
-                if aero {
-                    include_str!(concat!("../../assets/icons/aero/", $name, ".svg"))
-                } else {
-                    include_str!(concat!("../../assets/icons/ribbon/", $name, ".svg"))
+                match theme {
+                    Theme::Aero => include_str!(concat!("../../assets/icons/aero/", $name, ".svg")),
+                    Theme::Stereo98 => include_str!(concat!("../../assets/icons/stereo98/", $name, ".svg")),
+                    _ => include_str!(concat!("../../assets/icons/ribbon/", $name, ".svg")),
                 }
             };
         }
@@ -130,6 +130,7 @@ impl Nav {
             Theme::Aero => AERO_HUE.load(Ordering::Relaxed) / 4 * 4,
             Theme::Xrb => flat_ribbon() as u16,
             Theme::Album => light_icons() as u16,
+            Theme::Stereo98 => 0,
         };
         cached(Key::Navigation(self, theme, side, look), || {
             let pixels = self.pixels(theme, side, look);
@@ -157,8 +158,9 @@ impl Nav {
 
     fn pixels(self, theme: Theme, side: u32, look: u16) -> image::RgbaImage {
         let svg = match theme {
-            Theme::Aero => self.drawn(true).into(),
-            Theme::Xrb => ribbon_svg(self.drawn(false), look == 1),
+            Theme::Aero => self.drawn(Theme::Aero).into(),
+            Theme::Stereo98 => self.drawn(Theme::Stereo98).into(),
+            Theme::Xrb => ribbon_svg(self.drawn(Theme::Xrb), look == 1),
             Theme::Album => format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
                 <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="{}" stroke-width="1.85" d="{}"/></svg>"##,
@@ -208,7 +210,7 @@ mod tests {
             Nav::Expand,
             Nav::Collapse,
         ] {
-            for theme in [Theme::Album, Theme::Xrb, Theme::Aero] {
+            for theme in [Theme::Album, Theme::Xrb, Theme::Aero, Theme::Stereo98] {
                 let image = icon.image(theme, 20);
                 assert!(
                     image

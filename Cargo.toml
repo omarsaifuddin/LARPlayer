@@ -88,6 +88,7 @@ zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] 
 # LiquidGlass's own WebGL shaders, run on GPUI's D3D11 device for the Aero bubbles.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1"
+webview2-com = "0.39.1"
 windows = { version = "0.62", features = ["Foundation", "Media", "Win32_Foundation", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_System_WinRT_Media", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 # The window's HWND, to give it the theme's icon (already in the tree through GPUI).
 raw-window-handle = "0.6"
@@ -116,6 +117,8 @@ exclude = ["vendor/gpui"]
 ui-tests = ["gpui/test-support"]
 # Experimental folded sheet for the Ribbon theme.
 xrb-classic = []
+# Experimental Windows 9x-inspired interface.
+stereo98 = []
 
 # The app, as LARPlayer.exe (the package name stays lowercase, as Cargo wants).
 [[bin]]

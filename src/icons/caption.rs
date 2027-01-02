@@ -22,6 +22,7 @@ pub enum Style {
     Ribbon,
     Flat,
     Aero(u16),
+    Stereo98,
 }
 
 impl Style {
@@ -36,6 +37,7 @@ impl Style {
         match settings.theme {
             Theme::Xrb if settings.xrb.flat_icons => Self::Flat,
             Theme::Xrb => Self::Ribbon,
+            Theme::Stereo98 => Self::Stereo98,
             _ if light_icons() => Self::StandardLight,
             _ => Self::Standard,
         }
@@ -47,16 +49,21 @@ impl Style {
         match (self, button) {
             (Self::Aero(_), Button::Close) => 47.,
             (Self::Aero(_), _) => 28.,
+            (Self::Stereo98, _) => 26.,
             _ => 46.,
         }
     }
 
     fn cell(self, button: Button, hovered: bool) -> (u32, u32, u32, u32) {
+        if self == Self::Stereo98 {
+            return (2 + 28 * button as u32, 2 + 34 * u32::from(hovered), 26, 32);
+        }
         let row = match self {
             Self::Standard | Self::StandardLight => 0,
             Self::Ribbon => 1,
             Self::Flat => 2,
             Self::Aero(_) => 3,
+            Self::Stereo98 => unreachable!(),
         };
         let y = 2 + 36 * (2 * row + u32::from(hovered));
         match self {
@@ -81,6 +88,13 @@ impl Style {
             )
             .expect("window control SVG")
         });
+        static STEREO98_SHEET: LazyLock<usvg::Tree> = LazyLock::new(|| {
+            usvg::Tree::from_str(
+                include_str!("../../assets/icons/stereo98-window-controls.svg"),
+                &usvg::Options::default(),
+            )
+            .expect("stereo98 window control SVG")
+        });
         // Close keeps its red glass and shares one cache entry across albums.
         let style = match (self, button) {
             (Self::Aero(_), Button::Close) => Self::Aero(0),
@@ -91,7 +105,8 @@ impl Style {
             let transform = tiny_skia::Transform::from_scale(w as f32 / cw as f32, h as f32 / ch as f32)
                 .pre_translate(-(x as f32), -(y as f32));
             let mut pixels = tiny_skia::Pixmap::new(w, h).unwrap();
-            resvg::render(&SHEET, transform, &mut pixels.as_mut());
+            let sheet = if style == Self::Stereo98 { &STEREO98_SHEET } else { &SHEET };
+            resvg::render(sheet, transform, &mut pixels.as_mut());
             padded(w, h, |x, y| {
                 let p = pixels.pixel(x, y).unwrap().demultiply();
                 let rgb = [p.red(), p.green(), p.blue()];
@@ -188,7 +203,7 @@ mod tests {
     fn caption_faces_are_distinct_at_common_windows_scales() {
         use Button::*;
         use Style::*;
-        for style in [Standard, Ribbon, Flat, Aero(173), Aero(216)] {
+        for style in [Standard, Ribbon, Flat, Aero(173), Aero(216), Stereo98] {
             for (w, h) in [(46, 32), (58, 40), (69, 48), (92, 64)] {
                 let mut faces = std::collections::HashSet::new();
                 for button in [Minimize, Maximize, Restore, Close] {

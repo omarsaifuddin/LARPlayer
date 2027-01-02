@@ -200,15 +200,53 @@ const ROTATION: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// How often the rotation loop checks the wall clock (`SystemTime`). A machine that slept past
 /// a rotation catches up within this, since monotonic timers pause while the OS is suspended.
 const ROTATION_CHECK: std::time::Duration = std::time::Duration::from_secs(60);
+/// Minimum interval between silent headless WebView2 refreshes so concurrent 401s or a
+/// permanently revoked session never hammer WebView2.
+const WEBVIEW_REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Hook that harvests fresh YouTube Music cookies when `RotateCookies` fails or Google
+/// returns `401 Unauthorized`. On Windows this runs a silent 1x1 WebView2 against the saved
+/// profile; tests inject a deterministic mock.
+pub trait CookieRefresher: Send + Sync {
+    fn refresh(&self) -> Result<String>;
+}
+
+struct WebViewRefresher;
+
+impl CookieRefresher for WebViewRefresher {
+    fn refresh(&self) -> Result<String> {
+        crate::youtube_webview::silent_refresh()
+    }
+}
+
+/// True when an InnerTube error indicates expired or rejected authentication cookies.
+pub(crate) fn is_auth_error(error: &anyhow::Error) -> bool {
+    let msg = format!("{error:#}");
+    msg.contains("401 Unauthorized")
+        || msg.contains("(401")
+        || msg.contains("UNAUTHENTICATED")
+        || msg.contains("missing required authentication credential")
+        || msg.contains("session expired")
+        || msg.contains("no active account")
+}
+
+struct RefreshState {
+    last_rotated: Option<std::time::SystemTime>,
+    last_webview_attempt: Option<std::time::Instant>,
+}
+
+struct RefreshContext {
+    config: SourceConfig,
+    session: StoredSession,
+    refresher: Arc<dyn CookieRefresher>,
+    state: tokio::sync::Mutex<RefreshState>,
+}
 
 pub struct YouTubeProvider {
     id: SourceId,
     name: String,
     pub(crate) api: Arc<YtMusic>,
-    /// Wall-clock time of the last rotation (or `None` if no cookie store has been written yet).
-    /// Shared between the 60s `keep_fresh` loop and `block()` so requests after startup or OS
-    /// sleep wait for rotation instead of racing ahead with expired `*PSIDTS` cookies.
-    last_rotated: Arc<tokio::sync::Mutex<Option<std::time::SystemTime>>>,
+    refresh: Arc<RefreshContext>,
     runtime: tokio::runtime::Runtime,
     http: ureq::Agent,
 }
@@ -234,39 +272,97 @@ fn is_fresh(at: Option<std::time::SystemTime>) -> bool {
     at.is_some_and(|at| at.elapsed().is_ok_and(|elapsed| elapsed < ROTATION))
 }
 
-/// Rotates the session cookies if at least [`ROTATION`] of wall-clock time has elapsed since
-/// the last rotation (or if no rotation has happened yet on a restored session).
-async fn ensure_fresh(
-    api: &YtMusic,
-    last_rotated: &tokio::sync::Mutex<Option<std::time::SystemTime>>,
-) {
-    let mut rotated = last_rotated.lock().await;
-    if is_fresh(*rotated) {
-        return;
+/// Runs the silent WebView2 cookie refresher (honoring the cooldown) and reloads the fresh
+/// cookies into `api`, the persisted seed file, and the OS keyring.
+async fn try_webview_refresh(api: &YtMusic, ctx: &RefreshContext, force: bool) -> bool {
+    let mut state = ctx.state.lock().await;
+    if !force && is_fresh(state.last_rotated) {
+        return true;
     }
-    if let Err(error) = api.rotate_cookies().await {
-        let msg = format!("{error:#}");
-        if !msg.contains("429") {
-            eprintln!("ytmusic: cookie rotation failed: {msg}");
+    if state
+        .last_webview_attempt
+        .is_some_and(|t| t.elapsed() < WEBVIEW_REFRESH_COOLDOWN)
+    {
+        return false;
+    }
+    state.last_webview_attempt = Some(std::time::Instant::now());
+    let refresher = Arc::clone(&ctx.refresher);
+    let refreshed = tokio::task::spawn_blocking(move || refresher.refresh()).await;
+    let fresh_cookies = match refreshed {
+        Ok(Ok(cookies)) => match validate_cookies(&cookies) {
+            Ok(valid) => valid,
+            Err(e) => {
+                eprintln!("ytmusic: silent WebView refresh returned invalid cookies: {e:#}");
+                return false;
+            }
+        },
+        Ok(Err(e)) => {
+            eprintln!("ytmusic: silent WebView refresh failed: {e:#}");
+            return false;
         }
+        Err(e) => {
+            eprintln!("ytmusic: silent WebView refresh task failed: {e:#}");
+            return false;
+        }
+    };
+    if let Err(e) = api.reload_cookies(&fresh_cookies) {
+        eprintln!("ytmusic: failed to reload refreshed cookies: {e:#}");
+        return false;
     }
-    *rotated = Some(std::time::SystemTime::now());
+    let fp = seed_fingerprint(&fresh_cookies);
+    let _ = crate::config::replace(&cookie_seed_path(&ctx.config.id), fp.as_bytes());
+    let mut updated = ctx.session.clone();
+    updated.cookies = fresh_cookies;
+    if let Ok(encoded) = updated.encode() {
+        let _ = ctx.config.set_secret(&encoded);
+    }
+    state.last_rotated = Some(std::time::SystemTime::now());
+    true
+}
+
+/// Rotates the session cookies if at least [`ROTATION`] of wall-clock time has elapsed since
+/// the last rotation. When HTTP `RotateCookies` fails (e.g. Google requires browser-level
+/// `*PSIDTS` / DBSC rotation), falls back to the silent WebView2 refresher instead of
+/// silently marking the session fresh.
+async fn ensure_fresh(api: &YtMusic, ctx: &RefreshContext) {
+    let needs_webview = {
+        let mut state = ctx.state.lock().await;
+        if is_fresh(state.last_rotated) {
+            return;
+        }
+        match api.rotate_cookies().await {
+            Ok(()) => {
+                state.last_rotated = Some(std::time::SystemTime::now());
+                false
+            }
+            Err(error) => {
+                let msg = format!("{error:#}");
+                if msg.contains("429") {
+                    state.last_rotated = Some(std::time::SystemTime::now());
+                    false
+                } else {
+                    eprintln!("ytmusic: cookie rotation failed ({msg}); trying silent WebView refresh");
+                    true
+                }
+            }
+        }
+    };
+    if needs_webview {
+        try_webview_refresh(api, ctx, true).await;
+    }
 }
 
 /// Rotates the session cookies every [`ROTATION`] of wall-clock time for as long as the
 /// client lives, matching Sonora's `keep_fresh`. Polling `SystemTime` every [`ROTATION_CHECK`]
 /// ensures a machine waking from sleep catches up within a minute.
-fn keep_fresh(
-    api: std::sync::Weak<YtMusic>,
-    last_rotated: Arc<tokio::sync::Mutex<Option<std::time::SystemTime>>>,
-) {
+fn keep_fresh(api: std::sync::Weak<YtMusic>, refresh: Arc<RefreshContext>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(ROTATION_CHECK).await;
             let Some(api) = api.upgrade() else {
                 return;
             };
-            ensure_fresh(&api, &last_rotated).await;
+            ensure_fresh(&api, &refresh).await;
         }
     });
 }
@@ -300,6 +396,15 @@ impl YouTubeProvider {
     }
 
     fn build(config: &SourceConfig, secret: &str, fresh_sign_in: bool) -> Result<Self> {
+        Self::build_with_refresher(config, secret, fresh_sign_in, Arc::new(WebViewRefresher))
+    }
+
+    fn build_with_refresher(
+        config: &SourceConfig,
+        secret: &str,
+        fresh_sign_in: bool,
+        refresher: Arc<dyn CookieRefresher>,
+    ) -> Result<Self> {
         let session = StoredSession::parse(secret).context("reading YouTube Music cookies")?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -321,23 +426,31 @@ impl YouTubeProvider {
         } else {
             rotated_at(&path)
         };
-        let mut api = YtMusic::with_cookies(session.cookies)
+        let mut api = YtMusic::with_cookies(session.cookies.clone())
             .as_user(session.authuser)
             .persist_cookies(path);
         if let Some(page_id) = &session.page_id {
             api = api.as_page(page_id);
         }
         let api = Arc::new(api);
-        let last_rotated = Arc::new(tokio::sync::Mutex::new(initial_rotated));
+        let refresh = Arc::new(RefreshContext {
+            config: config.clone(),
+            session,
+            refresher,
+            state: tokio::sync::Mutex::new(RefreshState {
+                last_rotated: initial_rotated,
+                last_webview_attempt: None,
+            }),
+        });
         {
             let _guard = runtime.enter();
-            keep_fresh(Arc::downgrade(&api), Arc::clone(&last_rotated));
+            keep_fresh(Arc::downgrade(&api), Arc::clone(&refresh));
         }
         Ok(Self {
             id: config.id.clone(),
             name: config.name(),
             api,
-            last_rotated,
+            refresh,
             runtime,
             http: ureq::Agent::new_with_defaults(),
         })
@@ -345,8 +458,31 @@ impl YouTubeProvider {
 
     fn block<T>(&self, future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
         self.runtime.block_on(async {
-            ensure_fresh(&self.api, &self.last_rotated).await;
+            ensure_fresh(&self.api, &self.refresh).await;
             future.await
+        })
+    }
+
+    /// Runs an InnerTube operation and, if Google rejects the request with `401 Unauthorized`,
+    /// triggers the silent WebView2 cookie refresher once and retries transparently.
+    fn block_retry<T, F, Fut>(&self, make: F) -> Result<T>
+    where
+        F: Fn(Arc<YtMusic>) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        self.runtime.block_on(async {
+            ensure_fresh(&self.api, &self.refresh).await;
+            match make(Arc::clone(&self.api)).await {
+                Ok(value) => Ok(value),
+                Err(error) if is_auth_error(&error) => {
+                    if try_webview_refresh(&self.api, &self.refresh, true).await {
+                        make(Arc::clone(&self.api)).await
+                    } else {
+                        Err(error)
+                    }
+                }
+                Err(error) => Err(error),
+            }
         })
     }
 
@@ -379,7 +515,7 @@ impl Provider for YouTubeProvider {
 
     fn ping(&self) -> Result<()> {
         let profile = self
-            .block(self.api.profile())
+            .block_retry(|api| async move { api.profile().await })
             .context("checking YouTube Music sign-in")?;
         if !profile.name.trim().is_empty() {
             Ok(())
@@ -390,7 +526,7 @@ impl Provider for YouTubeProvider {
 
     fn albums(&self, which: AlbumList) -> Result<Vec<Album>> {
         let mut albums: Vec<_> = self
-            .block(self.api.library_albums())?
+            .block_retry(|api| async move { api.library_albums().await })?
             .into_iter()
             .map(|album| self.yt_album(album))
             .collect();
@@ -401,7 +537,11 @@ impl Provider for YouTubeProvider {
     }
 
     fn album(&self, id: &AlbumId) -> Result<(Album, Vec<Track>)> {
-        let detail = self.block(self.api.album(&id.id))?;
+        let album_id = id.id.clone();
+        let detail = self.block_retry(move |api| {
+            let album_id = album_id.clone();
+            async move { api.album(&album_id).await }
+        })?;
         Ok((
             self.yt_album(detail.album),
             detail
@@ -437,13 +577,27 @@ impl Provider for YouTubeProvider {
         let channel = if id.id.starts_with("UC") {
             id.id.clone()
         } else {
-            let found = self.block(self.api.search_artists_with(&id.id, false))?;
+            let query = id.id.clone();
+            let found = self.block_retry(move |api| {
+                let query = query.clone();
+                async move { api.search_artists_with(&query, false).await }
+            })?;
             found.into_iter().next().context("YouTube Music has no page for this artist")?.browse_id
         };
         // The artist's page stops at ten albums and ten singles; the discography has the rest.
-        let mut releases = self.block(self.api.discography(&channel)).unwrap_or_default();
+        let ch_disc = channel.clone();
+        let mut releases = self
+            .block_retry(move |api| {
+                let ch = ch_disc.clone();
+                async move { api.discography(&ch).await }
+            })
+            .unwrap_or_default();
         if releases.is_empty() {
-            let page = self.block(self.api.artist(&channel))?;
+            let ch_page = channel.clone();
+            let page = self.block_retry(move |api| {
+                let ch = ch_page.clone();
+                async move { api.artist(&ch).await }
+            })?;
             releases = page.albums.into_iter().chain(page.singles).collect();
         }
         Ok(releases
@@ -457,24 +611,28 @@ impl Provider for YouTubeProvider {
     }
 
     fn search(&self, query: &str) -> Result<SearchResults> {
-        let (artists, tracks, albums, videos) = self.block(async {
-            let video_fut = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                self.api.search_videos_with(query, false),
-            );
-            let (core, videos) = tokio::join!(
-                async {
-                    tokio::try_join!(
-                        self.api.search_artists_with(query, false),
-                        self.api.search_songs_with(query, false),
-                        self.api.search_albums_with(query, false)
-                    )
-                },
-                video_fut
-            );
-            let (artists, tracks, albums) = core?;
-            let videos = videos.ok().and_then(Result::ok).unwrap_or_default();
-            Ok((artists, tracks, albums, videos))
+        let q = query.to_owned();
+        let (artists, tracks, albums, videos) = self.block_retry(move |api| {
+            let q = q.clone();
+            async move {
+                let video_fut = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    api.search_videos_with(&q, false),
+                );
+                let (core, videos) = tokio::join!(
+                    async {
+                        tokio::try_join!(
+                            api.search_artists_with(&q, false),
+                            api.search_songs_with(&q, false),
+                            api.search_albums_with(&q, false)
+                        )
+                    },
+                    video_fut
+                );
+                let (artists, tracks, albums) = core?;
+                let videos = videos.ok().and_then(Result::ok).unwrap_or_default();
+                Ok((artists, tracks, albums, videos))
+            }
         })?;
         let song_ids: std::collections::HashSet<&str> = tracks
             .iter()
@@ -514,7 +672,7 @@ impl Provider for YouTubeProvider {
 
     fn starred(&self) -> Result<SearchResults> {
         let tracks = self
-            .block(self.api.liked_songs())?
+            .block_retry(|api| async move { api.liked_songs().await })?
             .into_iter()
             .map(|track| self.yt_track(track))
             .collect();
@@ -532,8 +690,20 @@ impl Provider for YouTubeProvider {
 
     fn set_starred(&self, item: ItemRef<'_>, on: bool) -> Result<()> {
         match item {
-            ItemRef::Track(id) => self.block(self.api.rate_track(&id.id, on)),
-            ItemRef::Album(id) => self.block(self.api.rate_playlist(&id.id, on)),
+            ItemRef::Track(id) => {
+                let tid = id.id.clone();
+                self.block_retry(move |api| {
+                    let tid = tid.clone();
+                    async move { api.rate_track(&tid, on).await }
+                })
+            }
+            ItemRef::Album(id) => {
+                let aid = id.id.clone();
+                self.block_retry(move |api| {
+                    let aid = aid.clone();
+                    async move { api.rate_playlist(&aid, on).await }
+                })
+            }
         }
     }
 
@@ -661,15 +831,39 @@ impl Provider for YouTubeProvider {
     }
 
     fn home(&self, sink: &mut dyn FnMut(HomeFeed)) -> Result<()> {
-        self.block(crate::youtube_home::home(&self.api, &self.id, sink))
+        let source_id = self.id.clone();
+        self.runtime.block_on(async {
+            ensure_fresh(&self.api, &self.refresh).await;
+            match crate::youtube_home::home(&self.api, &source_id, sink).await {
+                Ok(()) => Ok(()),
+                Err(error) if is_auth_error(&error) => {
+                    if try_webview_refresh(&self.api, &self.refresh, true).await {
+                        crate::youtube_home::home(&self.api, &source_id, sink).await
+                    } else {
+                        Err(error)
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        })
     }
 
     fn moods(&self) -> Result<Vec<Genre>> {
-        self.block(crate::youtube_home::moods(&self.api, &self.id))
+        let source_id = self.id.clone();
+        self.block_retry(move |api| {
+            let source_id = source_id.clone();
+            async move { crate::youtube_home::moods(&api, &source_id).await }
+        })
     }
 
     fn mood(&self, id: &GenreId) -> Result<Vec<Shelf>> {
-        self.block(crate::youtube_home::mood(&self.api, &self.id, id.as_str()))
+        let source_id = self.id.clone();
+        let mood_id = id.as_str().to_owned();
+        self.block_retry(move |api| {
+            let source_id = source_id.clone();
+            let mood_id = mood_id.clone();
+            async move { crate::youtube_home::mood(&api, &source_id, &mood_id).await }
+        })
     }
 
     fn has_radio(&self) -> bool {
@@ -695,14 +889,18 @@ impl Provider for YouTubeProvider {
 
     fn playlists(&self) -> Result<Vec<Playlist>> {
         Ok(self
-            .block(self.api.library_playlists())?
+            .block_retry(|api| async move { api.library_playlists().await })?
             .into_iter()
             .map(|playlist| self.playlist_model(playlist))
             .collect())
     }
 
     fn playlist(&self, id: &PlaylistId) -> Result<(Playlist, Vec<Track>)> {
-        let detail = self.block(self.api.playlist(&id.id))?;
+        let playlist_id = id.id.clone();
+        let detail = self.block_retry(move |api| {
+            let playlist_id = playlist_id.clone();
+            async move { api.playlist(&playlist_id).await }
+        })?;
         let playlist = self.playlist_model(detail.playlist);
         let tracks = detail
             .tracks
@@ -1190,5 +1388,239 @@ mod tests {
                 (1, None, "Work"),
             ]
         );
+    }
+
+    struct MockRefresher {
+        calls: std::sync::atomic::AtomicUsize,
+        result: String,
+    }
+
+    impl CookieRefresher for MockRefresher {
+        fn refresh(&self) -> Result<String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.result.clone())
+        }
+    }
+
+    #[test]
+    fn is_auth_error_detects_401_and_ignores_other_failures() {
+        assert!(is_auth_error(&anyhow::anyhow!(
+            "browse failed (401 Unauthorized): Request is missing required authentication credential"
+        )));
+        assert!(is_auth_error(&anyhow::anyhow!("UNAUTHENTICATED")));
+        assert!(is_auth_error(&anyhow::anyhow!(
+            "YouTube Music session expired — sign in again to load your personalized feed"
+        )));
+        assert!(is_auth_error(&anyhow::anyhow!(
+            "checking YouTube Music sign-in: account menu has no active account"
+        )));
+        assert!(!is_auth_error(&anyhow::anyhow!("browse failed (500 Internal Server Error)")));
+        assert!(!is_auth_error(&anyhow::anyhow!("dns lookup failed")));
+    }
+
+    #[test]
+    fn block_retry_refreshes_cookies_on_401_and_retries_once() {
+        let cfg = SourceConfig::new(
+            SourceKind::YouTube,
+            SERVER,
+            &format!("test-refresh-{}", fastrand::u64(..)),
+            false,
+        );
+        let mock = Arc::new(MockRefresher {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            result: "SAPISID=fresh_sid/999; __Secure-3PSIDTS=rotated".into(),
+        });
+        let provider = YouTubeProvider::build_with_refresher(
+            &cfg,
+            "SAPISID=expired_sid/111; SID=old",
+            true,
+            mock.clone(),
+        )
+        .unwrap();
+
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_cb = Arc::clone(&attempts);
+        let outcome = provider.block_retry(move |_api| {
+            let attempts = Arc::clone(&attempts_cb);
+            async move {
+                if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    bail!("browse failed (401 Unauthorized): Request is missing required authentication credential")
+                }
+                Ok("recovered")
+            }
+        });
+        assert_eq!(outcome.unwrap(), "recovered");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(mock.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Cooldown prevents a second immediate WebView2 spawn if another 401 happens right away.
+        let second: Result<&str> = provider.block_retry(|_api| async {
+            bail!("browse failed (401 Unauthorized)")
+        });
+        assert!(second.is_err());
+        assert_eq!(mock.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        forget(&cfg.id);
+    }
+
+    #[test]
+    fn block_retry_does_not_refresh_on_non_auth_errors() {
+        let cfg = SourceConfig::new(
+            SourceKind::YouTube,
+            SERVER,
+            &format!("test-nonauth-{}", fastrand::u64(..)),
+            false,
+        );
+        let mock = Arc::new(MockRefresher {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            result: "SAPISID=fresh_sid/999".into(),
+        });
+        let provider = YouTubeProvider::build_with_refresher(
+            &cfg,
+            "SAPISID=ok_sid/111",
+            true,
+            mock.clone(),
+        )
+        .unwrap();
+
+        let outcome: Result<&str> = provider.block_retry(|_api| async {
+            bail!("browse failed (503 Service Unavailable)")
+        });
+        assert!(outcome.is_err());
+        assert_eq!(mock.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        forget(&cfg.id);
+    }
+
+    struct FailingRefresher;
+
+    impl CookieRefresher for FailingRefresher {
+        fn refresh(&self) -> Result<String> {
+            bail!("webview refresh disabled (baseline without fix)")
+        }
+    }
+
+    /// End-to-end live verification comparing behavior WITHOUT vs WITH the WebView2
+    /// persistent-profile refresher against real `music.youtube.com` using corrupted/expired
+    /// cookies. Run with `LARPLAYER_CONFIG_DIR` pointing at a directory containing a signed-in
+    /// `ytmusic-webview/` profile and `LARPLAYER_DEV_SECRETS=1`.
+    #[test]
+    #[ignore = "hits live YouTube Music and launches hidden 1x1 WebView2 against ytmusic-webview"]
+    fn live_youtube_401_self_healing() -> Result<()> {
+        let profile = crate::youtube_webview::profile_dir();
+        anyhow::ensure!(
+            profile.exists(),
+            "missing ytmusic-webview profile at {} — sign in first",
+            profile.display()
+        );
+
+        let expired_cookies = "SAPISID=expired_fake_sapisid/000; \
+            __Secure-3PAPISID=expired_fake_sapisid/000; \
+            __Secure-3PSID=expired_fake_sid; \
+            __Secure-3PSIDTS=expired_fake_ts; \
+            __Secure-1PSID=expired_fake_sid; \
+            __Secure-1PSIDTS=expired_fake_ts; \
+            SID=expired_fake_sid";
+
+        // 1. Baseline WITHOUT the fix: corrupted cookies + no WebView2 fallback.
+        let cfg_without = SourceConfig::new(
+            SourceKind::YouTube,
+            SERVER,
+            &format!("live-without-fix-{}", fastrand::u64(..)),
+            false,
+        );
+        let provider_without = YouTubeProvider::build_with_refresher(
+            &cfg_without,
+            expired_cookies,
+            false,
+            Arc::new(FailingRefresher),
+        )?;
+        let err_ping = provider_without
+            .ping()
+            .expect_err("corrupted cookies without WebView2 fallback should fail ping()");
+        eprintln!("[WITHOUT FIX] ping() failed as expected: {err_ping:#}");
+        let mut feed_without = HomeFeed::default();
+        let err_without = provider_without
+            .home(&mut |update| feed_without = update)
+            .expect_err("corrupted cookies without WebView2 fallback should fail home()");
+        eprintln!("[WITHOUT FIX] home() failed as expected: {err_without:#}");
+        assert!(
+            is_auth_error(&err_without),
+            "expected 401/auth error on home() without fix, got: {err_without:#}"
+        );
+        forget(&cfg_without.id);
+
+        // 2. WITH the fix (proactive ensure_fresh path): exact same corrupted cookies + real WebViewRefresher.
+        let cfg_with = SourceConfig::new(
+            SourceKind::YouTube,
+            SERVER,
+            &format!("live-with-fix-{}", fastrand::u64(..)),
+            false,
+        );
+        let provider_with = YouTubeProvider::build_with_refresher(
+            &cfg_with,
+            expired_cookies,
+            false,
+            Arc::new(WebViewRefresher),
+        )?;
+        let mut feed_with = HomeFeed::default();
+        provider_with
+            .home(&mut |update| feed_with = update)
+            .context("WITH FIX: home() should have self-healed via silent 1x1 WebView2")?;
+        let shelf_count = feed_with.shelves.len();
+        let track_count: usize = feed_with
+            .shelves
+            .iter()
+            .flat_map(|s| &s.items)
+            .chain(&feed_with.listen_again)
+            .filter(|i| matches!(i, crate::provider::ShelfItem::Track(_)))
+            .count()
+            + feed_with.quick_picks.len();
+        eprintln!(
+            "[WITH FIX - proactive] home() self-healed and loaded {shelf_count} shelves, {track_count} tracks"
+        );
+        assert!(
+            shelf_count > 0 || track_count > 0,
+            "expected non-empty Home feed after self-healing"
+        );
+        forget(&cfg_with.id);
+
+        // 3. WITH the fix (reactive 401/session-expired retry path): pretend rotation just ran so
+        //    ensure_fresh() is skipped and InnerTube directly rejects the corrupted cookies, then
+        //    home()'s reactive is_auth_error() branch triggers silent WebView2 refresh and retries.
+        let cfg_reactive = SourceConfig::new(
+            SourceKind::YouTube,
+            SERVER,
+            &format!("live-reactive-fix-{}", fastrand::u64(..)),
+            false,
+        );
+        let provider_reactive = YouTubeProvider::build_with_refresher(
+            &cfg_reactive,
+            expired_cookies,
+            true,
+            Arc::new(WebViewRefresher),
+        )?;
+        let mut feed_reactive = HomeFeed::default();
+        provider_reactive
+            .home(&mut |update| feed_reactive = update)
+            .context("WITH FIX (reactive): home() should have self-healed via silent 1x1 WebView2")?;
+        let reactive_shelves = feed_reactive.shelves.len();
+        let reactive_tracks: usize = feed_reactive
+            .shelves
+            .iter()
+            .flat_map(|s| &s.items)
+            .chain(&feed_reactive.listen_again)
+            .filter(|i| matches!(i, crate::provider::ShelfItem::Track(_)))
+            .count()
+            + feed_reactive.quick_picks.len();
+        eprintln!(
+            "[WITH FIX - reactive] home() self-healed and loaded {reactive_shelves} shelves, {reactive_tracks} tracks"
+        );
+        assert!(
+            reactive_shelves > 0 || reactive_tracks > 0,
+            "expected non-empty Home feed after reactive self-healing"
+        );
+        forget(&cfg_reactive.id);
+        Ok(())
     }
 }

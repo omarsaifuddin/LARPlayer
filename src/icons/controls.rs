@@ -45,6 +45,7 @@ impl Control {
             Theme::Album => set!("album"),
             Theme::Aero => set!("aero"),
             Theme::Xrb => set!("ribbon"),
+            Theme::Stereo98 => set!("stereo98"),
         }
     }
 
@@ -98,6 +99,7 @@ impl Control {
             }
             (Theme::Album, _) => [light_icons() as u16, 0, 0],
             (Theme::Xrb, _) => [flat_ribbon() as u16, 0, 0],
+            (Theme::Stereo98, _) => [0, 0, 0],
         }
     }
 
@@ -137,7 +139,7 @@ mod tests {
             assert!(solid.len() > 100, "{kind:?} {theme:?}");
             [2, 1, 0].map(|c| solid.iter().map(|p| u32::from(p[c])).sum::<u32>() / solid.len() as u32)
         };
-        for theme in [Theme::Album, Theme::Aero, Theme::Xrb] {
+        for theme in [Theme::Album, Theme::Aero, Theme::Xrb, Theme::Stereo98] {
             for kind in [Control::Back, Control::On, Control::Heart, Control::Hearted] {
                 look(kind, theme, 0.);
             }

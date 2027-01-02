@@ -315,6 +315,9 @@ impl Sources {
         }
         let mut updated = self.config.clone();
         updated.remove(id);
+        if !updated.sources.iter().any(|s| s.kind == SourceKind::YouTube) {
+            crate::youtube_webview::wipe_profile();
+        }
         updated.save()?;
         self.config = updated;
         self.providers.remove(id);

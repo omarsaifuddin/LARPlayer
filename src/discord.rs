@@ -29,9 +29,10 @@ pub struct Playing {
     /// Seconds into the song and its length.
     pub position: u64,
     pub duration: u64,
-    /// The Discord art asset for the theme: the window's icon. Shown big when there's no
-    /// cover, and as the badge on the cover's corner when there is.
+    /// The Discord art asset for the theme: full icon when there's no cover (`large_image`),
+    /// and circular badge (`small_art`) on the cover's corner when there is.
     pub art: &'static str,
+    pub small_art: &'static str,
     pub album_id: AlbumId,
     pub cover: Option<CoverKey>,
     /// The listener lets their own server's cover links, and so its address, go to Discord.
@@ -169,7 +170,7 @@ fn activity(p: &Playing, start: u64, cover: Option<&str>) -> Value {
     // Discord takes image addresses up to 256 characters.
     let mut assets = match cover.filter(|c| c.len() <= 256) {
         Some(cover) => json!({
-            "large_image": cover, "small_image": p.art, "small_text": "LARPlayer",
+            "large_image": cover, "small_image": p.small_art, "small_text": "LARPlayer",
         }),
         None => json!({ "large_image": p.art }),
     };
@@ -289,6 +290,7 @@ mod tests {
             position: 0,
             duration: 96,
             art: "album",
+            small_art: "album-circle",
             album_id: AlbumId::new("tidal".into(), "1"),
             cover: None,
             source_covers: false,
@@ -304,6 +306,9 @@ mod tests {
                 assert_eq!(full["state"], "Album");
                 assert_eq!(full["assets"]["large_text"], artist);
                 assert_eq!(full["assets"]["large_image"], cover.unwrap_or("album"));
+                if cover.is_some() {
+                    assert_eq!(full["assets"]["small_image"], "album-circle");
+                }
 
                 for (enabled, album) in [(false, "Album"), (true, " charlie charlie kirky "), (true, "")] {
                     p.show_album = enabled;

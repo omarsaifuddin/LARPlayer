@@ -149,21 +149,55 @@ impl SourceConfig {
     }
 
     pub fn forget_secret(&self) -> Result<()> {
-        let _guard = SECRET_WRITES.lock().unwrap();
-        if let Some(path) = dev_secrets_path() {
-            let mut secrets: HashMap<String, String> = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            secrets.remove(&self.secret_key());
-            write_dev_secrets(&path, &secrets)?;
-            // Do not let the next launch migrate the discarded Keychain secret back in.
-            keyring_forget(&self.secret_key());
-            return Ok(());
-        }
-        keyring_forget(&self.secret_key());
+        delete_app_secret(&self.secret_key());
         Ok(())
     }
+}
+
+/// Reads an integration secret (e.g. ListenBrainz token or Last.fm session key) from the OS
+/// credential store, or `dev-secrets.json` when `LARPLAYER_DEV_SECRETS` is set.
+pub fn read_app_secret(key: &str) -> Option<String> {
+    if let Some(path) = dev_secrets_path() {
+        warn_dev_secrets();
+        let secrets: HashMap<String, String> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        return secrets.get(key).cloned().filter(|s| !s.is_empty());
+    }
+    keyring_get(key).ok().filter(|s| !s.is_empty())
+}
+
+/// Stores an integration secret in the OS credential store (or `dev-secrets.json`).
+pub fn write_app_secret(key: &str, secret: &str) -> Result<()> {
+    let _guard = SECRET_WRITES.lock().unwrap();
+    if let Some(path) = dev_secrets_path() {
+        warn_dev_secrets();
+        let mut secrets: HashMap<String, String> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        secrets.insert(key.to_owned(), secret.to_owned());
+        write_dev_secrets(&path, &secrets)?;
+        return Ok(());
+    }
+    keyring_set(KEYRING, key, secret)
+}
+
+/// Removes an integration secret from the OS credential store (or `dev-secrets.json`).
+pub fn delete_app_secret(key: &str) {
+    let _guard = SECRET_WRITES.lock().unwrap();
+    if let Some(path) = dev_secrets_path() {
+        let mut secrets: HashMap<String, String> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        secrets.remove(key);
+        let _ = write_dev_secrets(&path, &secrets);
+        keyring_forget(key);
+        return;
+    }
+    keyring_forget(key);
 }
 
 /// Where passwords are kept in the OS store.
@@ -992,6 +1026,8 @@ pub struct Settings {
     pub xrb: XrbLook,
     pub aero: AeroLook,
     #[serde(default)]
+    pub stereo98: Stereo98Look,
+    #[serde(default)]
     pub particles: ParticlesLook,
     /// Slow the animations down while the window isn't the active one: the XRB wave and
     /// the bubbles hold still.
@@ -1016,6 +1052,9 @@ pub struct Settings {
     /// Show Discord your own server's public cover links. They carry the server's address, so
     /// it's opt-in; a streaming service's covers are public already and always show.
     pub discord_source_covers: bool,
+    /// ListenBrainz and Last.fm (BYOK) scrobbling preferences.
+    #[serde(default)]
+    pub scrobble: ScrobbleSettings,
     /// The tab Now Playing shows beside the song, as last left.
     pub now_playing_tab: NowPlayingTab,
     /// How wide Now Playing's song column is beside the lyrics, in pixels.
@@ -1028,6 +1067,69 @@ pub struct Settings {
     /// Keyboard shortcuts the user changed, by shortcut id: the keystroke (as GPUI spells
     /// it, `ctrl-b`), or empty for none. The rest keep their defaults.
     pub shortcuts: std::collections::BTreeMap<String, String>,
+}
+
+/// ListenBrainz (or compatible self-hosted server like Maloja / Koito) scrobbling settings.
+/// The user token itself lives in the OS credential store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListenBrainzSettings {
+    pub enabled: bool,
+    pub url: String,
+    pub username: String,
+}
+
+impl Default for ListenBrainzSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: "https://api.listenbrainz.org".into(),
+            username: String::new(),
+        }
+    }
+}
+
+/// Last.fm (Bring Your Own Key) scrobbling settings.
+/// Both the shared secret and the session key live in the OS credential store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastFmSettings {
+    pub enabled: bool,
+    pub username: String,
+    pub api_key: String,
+    /// Sync loved/unloved tracks to Last.fm when starring songs.
+    pub love_sync: bool,
+}
+
+impl Default for LastFmSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            username: String::new(),
+            api_key: String::new(),
+            love_sync: true,
+        }
+    }
+}
+
+/// Shared scrobbling settings across ListenBrainz and Last.fm.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScrobbleSettings {
+    pub listenbrainz: ListenBrainzSettings,
+    pub lastfm: LastFmSettings,
+    /// Sources explicitly excluded from external scrobbling (all sources are enabled by default).
+    pub excluded_sources: Vec<SourceId>,
+}
+
+impl ScrobbleSettings {
+    pub fn allows_source(&self, source: &SourceId) -> bool {
+        !self.excluded_sources.contains(source)
+    }
+
+    pub fn any_enabled(&self) -> bool {
+        self.listenbrainz.enabled || self.lastfm.enabled
+    }
 }
 
 /// The Aero backdrop's look. Hues and the light are slider positions 0..1.
@@ -1281,6 +1383,21 @@ impl Default for DefaultLook {
     }
 }
 
+/// The Stereo 98 theme's look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stereo98Look {
+    /// Adapt the title bar, active highlights and VFD LED display to the album cover's colour.
+    /// When false, uses classic Windows 98 navy (#000080) and ice-blue LEDs.
+    pub adaptive_colour: bool,
+}
+
+impl Default for Stereo98Look {
+    fn default() -> Self {
+        Self { adaptive_colour: true }
+    }
+}
+
 /// What the window is painted with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Theme {
@@ -1293,6 +1410,8 @@ pub enum Theme {
     Xrb,
     /// Frutiger Aero: an aurora wallpaper, and bubbles.
     Aero,
+    /// Classic Windows 98 hi-fi stereo deck interface.
+    Stereo98,
 }
 
 impl Default for Settings {
@@ -1317,6 +1436,7 @@ impl Default for Settings {
             themed_window_controls: true,
             xrb: XrbLook::default(),
             aero: AeroLook::default(),
+            stereo98: Stereo98Look::default(),
             particles: ParticlesLook::default(),
             pause_unfocused: true,
             full_rate_unfocused: false,
@@ -1327,6 +1447,7 @@ impl Default for Settings {
             discord_app_id: String::new(),
             discord_covers: false,
             discord_source_covers: false,
+            scrobble: ScrobbleSettings::default(),
             now_playing_tab: NowPlayingTab::Lyrics,
             now_playing_split: 420.,
             sidebar: SidebarMode::Full,

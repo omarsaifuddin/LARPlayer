@@ -3368,6 +3368,7 @@ dependencies = [
  "ureq",
  "url",
  "webview",
+ "webview2-com",
  "widevine",
  "windows",
  "windows-native-keyring-store",

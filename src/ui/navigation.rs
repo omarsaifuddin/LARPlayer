@@ -463,23 +463,25 @@ impl Main {
         let label = label.into();
         let rail = self.settings.sidebar == SidebarMode::Rail;
         let active = selected && self.settings_pane.is_none();
+        let is_s98 = self.settings.theme == Theme::Stereo98;
         div()
             .id(id)
             .relative()
-            .h(px(34.))
+            .h(px(if is_s98 && rail { 38. } else { 34. }))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
             .gap_2()
             .px_2()
-            .rounded_md()
+            .when(!is_s98, |d| d.rounded_md())
             .text_sm()
             .text_color(text())
             .cursor_pointer()
-            .hover(|s| s.bg(glass_hover()))
+            .when(!is_s98, |d| d.hover(|s| s.bg(glass_hover())))
+            .when(is_s98 && !active, |d| d.hover(|s| s.bg(rgb(super::stereo98::FACE_HOVER))))
             .when(rail, |d| d.justify_center())
-            .when(active, |d| {
+            .when(active && !is_s98, |d| {
                 d.bg(glass()).child(
                     div()
                         .absolute()
@@ -490,10 +492,16 @@ impl Main {
                         .bg(self.accent),
                 )
             })
+            .when(active && is_s98, |d| {
+                d.bg(rgb(super::stereo98::LIGHT))
+                    .font_weight(FontWeight::BOLD)
+                    .child(super::stereo98::bevel_overlay(true))
+                    .child(super::stereo98::focus_rect_inset(3.))
+            })
             .child(icon(
                 glyph,
                 self.settings.theme,
-                if rail { 20. } else { 18. },
+                if rail { if is_s98 { 24. } else { 20. } } else { if is_s98 { 20. } else { 18. } },
             ))
             .when(!rail, |d| {
                 d.child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
@@ -557,7 +565,11 @@ impl Main {
                     .on_click(cx.listener(|this, _, _, cx| this.return_to_playlist(cx))),
                 )
             })
-            .child(div().my_2().mx_2().h(px(1.)).flex_none().bg(glass_hover()))
+            .child(if stereo98() {
+                div().my_2().mx_1().flex_none().child(super::stereo98::groove())
+            } else {
+                div().my_2().mx_2().h(px(1.)).flex_none().bg(glass_hover())
+            })
             .when(!rail, |d| {
                 d.child(
                     div()
@@ -603,6 +615,7 @@ impl Main {
                 cx.notify();
             }));
         div()
+            .relative()
             .w(px(self.sidebar_width()))
             .h_full()
             .flex_none()
@@ -610,6 +623,20 @@ impl Main {
             .flex_col()
             .p_2()
             .gap_1()
+            .when(stereo98(), |d| {
+                let toggle = if rail { Nav::Expand } else { Nav::Collapse };
+                let label = if rail { "Expand sidebar" } else { "Collapse sidebar" };
+                d.bg(rgb(super::stereo98::FACE))
+                    .m(px(4.))
+                    .h(gpui::relative(1.))
+                    .child(super::stereo98::bevel_overlay(false))
+                    .child(
+                        self.nav_button("stereo98-sidebar-toggle", toggle, label, false)
+                            .tooltip(tip(label))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
+                    .child(div().my_1().mx_1().flex_none().child(super::stereo98::groove()))
+            })
             .when(aero(), |d| d.bg(surface(SIDEBAR)))
             .when(!rail, |d| d.child(div().pb_1().child(self.search.clone())))
             .child(
@@ -626,7 +653,11 @@ impl Main {
                         cx,
                     )),
             )
-            .child(div().h(px(1.)).mx_2().flex_none().bg(glass_hover()))
+            .child(if stereo98() {
+                div().my_1().mx_1().flex_none().child(super::stereo98::groove())
+            } else {
+                div().h(px(1.)).mx_2().flex_none().bg(glass_hover())
+            })
             .when_some(self.update.as_ref(), |d, release| {
                 let label = if self.updating {
                     "Downloading…".to_owned()

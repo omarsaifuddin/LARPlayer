@@ -215,12 +215,50 @@ pub fn paint(at: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StereoIcon {
+    Lyrics,
+    Visualizer,
+    Speaker,
+    Muted,
+}
+
+impl StereoIcon {
+    fn svg(self) -> &'static str {
+        match self {
+            Self::Lyrics => include_str!("../assets/icons/stereo98/lyrics.svg"),
+            Self::Visualizer => include_str!("../assets/icons/stereo98/visualizer.svg"),
+            Self::Speaker => include_str!("../assets/icons/stereo98/speaker.svg"),
+            Self::Muted => include_str!("../assets/icons/stereo98/muted.svg"),
+        }
+    }
+
+    pub fn image(self, side: u32) -> Arc<RenderImage> {
+        cached(Key::Stereo(self, side), || {
+            let tree = resvg::usvg::Tree::from_str(self.svg(), &resvg::usvg::Options::default())
+                .expect("stereo98 icon SVG");
+            let mut pixels = resvg::tiny_skia::Pixmap::new(side, side).unwrap();
+            let scale = side as f32 / 24.;
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                &mut pixels.as_mut(),
+            );
+            padded(side, side, |x, y| {
+                let p = pixels.pixel(x, y).unwrap().demultiply();
+                image::Rgba([p.blue(), p.green(), p.red(), p.alpha()])
+            })
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     #[cfg(windows)]
     Caption(caption::Style, caption::Button, bool, u32, u32),
     Navigation(Nav, crate::config::Theme, u32, u16),
     Control(Control, crate::config::Theme, u32, [u16; 3]),
+    Stereo(StereoIcon, u32),
     Glyph(Glyph, u32, [u8; 4]),
     Xrb(Glyph, u32),
     Gloss([u32; 3], u32, u32, u32),

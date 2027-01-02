@@ -40,6 +40,10 @@ fn capture() {
             }
         }
         "album-colours" => settings.theme = Theme::Album,
+        "stereo98" => {
+            settings.theme = Theme::Stereo98;
+            settings.sidebar = SidebarMode::Full;
+        }
         _ => panic!("unknown screenshot theme {theme}"),
     }
     let seconds = match song {
