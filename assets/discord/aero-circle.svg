@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>LARPlayer, Aero</title>
+  <defs>
+    <clipPath id="clip"><circle cx="256" cy="256" r="229"/></clipPath>
+    <radialGradient id="drop" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#001829" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#001829" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2fbff"/>
+      <stop offset="48%" stop-color="#89b8d6"/>
+      <stop offset="52%" stop-color="#487ca1"/>
+      <stop offset="100%" stop-color="#cdeeff"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="0.5" cy="0.3" r="0.75">
+      <stop offset="0%" stop-color="#35b8ff"/>
+      <stop offset="52%" stop-color="#0866b8"/>
+      <stop offset="100%" stop-color="#042c5c"/>
+    </radialGradient>
+    <radialGradient id="caustic" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#70ffba" stop-opacity="0.82"/>
+      <stop offset="55%" stop-color="#1fe0c8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#0866b8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="aurora" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5effb8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#30d5ff" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#042c5c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ff9900" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#ffcc29" stop-opacity="0.9"/>
+      <stop offset="60%" stop-color="#fff6b3"/>
+      <stop offset="85%" stop-color="#ffae00" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#ff7b00" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d8f4ff"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="65%" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  
+  <circle cx="256" cy="256" r="243" fill="url(#bezel)" stroke="#0b3a66" stroke-width="4"/>
+  <g clip-path="url(#clip)">
+    <circle cx="256" cy="256" r="229" fill="url(#orb)"/>
+    <ellipse cx="256" cy="420.88" rx="194.65" ry="109.92" fill="url(#caustic)"/>
+    <path d="M40 360 C130 250 230 330 340 210 C400 145 450 130 500 150 L500 460 L40 460 Z" fill="url(#aurora)" opacity="0.55"/>
+    <path d="M24 338 C130 434 282 430 394 336 C440 298 472 260 498 230 C464 276 424 324 376 362 C266 450 120 446 24 338 Z" fill="url(#gold)"/>
+    <path d="M 190.48000000000002 180.89999999999998 Q 190.48000000000002 162.89999999999998 206.25188635617965 171.5745374958988 L 356.70811364382035 254.32546250410118 Q 372.48 263 356.70811364382035 271.6745374958988 L 206.25188635617965 354.42546250410123 Q 190.48000000000002 363.1 190.48000000000002 345.1 Z" fill="#032242" opacity="0.45"/>
+    <path d="M 190.48000000000002 173.89999999999998 Q 190.48000000000002 155.89999999999998 206.25188635617965 164.5745374958988 L 356.70811364382035 247.32546250410118 Q 372.48 256 356.70811364382035 264.6745374958988 L 206.25188635617965 347.42546250410123 Q 190.48000000000002 356.1 190.48000000000002 338.1 Z" fill="url(#glyph)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.7"/>
+    <ellipse cx="256" cy="150.66" rx="174.04" ry="100.76" fill="url(#gloss)"/>
+  </g>
+  <circle cx="256" cy="256" r="229" fill="none" stroke="#b8f2ff" stroke-width="2.5" opacity="0.72"/>
+</svg>

@@ -1,83 +1,60 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- LARPlayer under Aero: a glossy buddy with little headphones on, golden wisps round him. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>LARPlayer, Aero</title>
   <defs>
-    <radialGradient id="skin" cx="246" cy="150" r="150" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#b4f27a"/>
-      <stop offset="0.6" stop-color="#52bb27"/>
-      <stop offset="1" stop-color="#1f7a14"/>
+    <clipPath id="clip"><circle cx="256" cy="256" r="206"/></clipPath>
+    <radialGradient id="drop" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#001829" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#001829" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="rim" cx="256" cy="282" r="90" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#d9ffb0" stop-opacity="0.7"/>
-      <stop offset="1" stop-color="#d9ffb0" stop-opacity="0"/>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2fbff"/>
+      <stop offset="48%" stop-color="#89b8d6"/>
+      <stop offset="52%" stop-color="#487ca1"/>
+      <stop offset="100%" stop-color="#cdeeff"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="0.5" cy="0.3" r="0.75">
+      <stop offset="0%" stop-color="#35b8ff"/>
+      <stop offset="52%" stop-color="#0866b8"/>
+      <stop offset="100%" stop-color="#042c5c"/>
     </radialGradient>
-    <radialGradient id="body-skin" cx="256" cy="330" r="210" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#9be65a"/>
-      <stop offset="0.55" stop-color="#4fb526"/>
-      <stop offset="1" stop-color="#1f7a14"/>
+    <radialGradient id="caustic" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#70ffba" stop-opacity="0.82"/>
+      <stop offset="55%" stop-color="#1fe0c8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#0866b8" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="aurora" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5effb8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#30d5ff" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#042c5c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ff9900" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#ffcc29" stop-opacity="0.9"/>
+      <stop offset="60%" stop-color="#fff6b3"/>
+      <stop offset="85%" stop-color="#ffae00" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#ff7b00" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d8f4ff"/>
+    </linearGradient>
     <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0.05"/>
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="65%" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
-    <linearGradient id="band" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#9ab8cf"/>
-    </linearGradient>
-    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#8fe0ff"/>
-      <stop offset="0.5" stop-color="#1f9be6"/>
-      <stop offset="1" stop-color="#0a4f9e"/>
-    </linearGradient>
-    <radialGradient id="shadow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#0b3a12" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#0b3a12" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="wisp" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#ff9d00" stop-opacity="0"/>
-      <stop offset="0.25" stop-color="#ffc21a"/>
-      <stop offset="0.55" stop-color="#fff3a6"/>
-      <stop offset="0.8" stop-color="#ffb300"/>
-      <stop offset="1" stop-color="#ff8a00" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="core" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0.1" stop-color="#ffffff" stop-opacity="0"/>
-      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.95"/>
-      <stop offset="0.85" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
-    <filter id="glow" x="-10%" y="-50%" width="120%" height="200%">
-      <feGaussianBlur stdDeviation="7"/>
-    </filter>
-    <!-- The ribbon: thick through the middle, tapering to nothing at both ends -->
-    <path id="ribbon" d="M8 338 C110 450 250 472 350 400 C410 356 460 304 506 276 C462 316 414 372 352 418 C250 492 104 464 8 338 Z"/>
   </defs>
-  <g transform="translate(0 -20)">
-  <ellipse cx="256" cy="478" rx="170" ry="22" fill="url(#shadow)"/>
-  <!-- A thin wisp passing behind him -->
-  <path d="M14 306 C120 380 240 350 330 320 C400 296 456 256 504 216" fill="none" stroke="url(#wisp)" stroke-width="4" stroke-linecap="round"/>
-  <!-- Shoulders -->
-  <path d="M104 446 C104 348 172 292 256 292 C340 292 408 348 408 446 C408 466 392 478 370 478 L142 478 C120 478 104 466 104 446 Z"
-        fill="url(#body-skin)" stroke="#16610f" stroke-width="8" stroke-linejoin="round"/>
-  <path d="M140 400 C146 344 194 310 256 310 C318 310 366 344 372 400 C330 378 182 378 140 400 Z" fill="url(#gloss)" opacity="0.8"/>
-  <!-- Head -->
-  <circle cx="256" cy="186" r="96" fill="url(#skin)" stroke="#16610f" stroke-width="8"/>
-  <ellipse cx="256" cy="252" rx="62" ry="22" fill="url(#rim)"/>
-  <path d="M184 150 C192 112 222 96 256 96 C290 96 320 112 328 150 C306 136 206 136 184 150 Z" fill="url(#gloss)"/>
-  <!-- Headband: over the top of the head, into the cups -->
-  <path d="M148 204 A108 112 0 0 1 364 204" fill="none" stroke="#34536c" stroke-width="26" stroke-linecap="round"/>
-  <path d="M148 204 A108 112 0 0 1 364 204" fill="none" stroke="url(#band)" stroke-width="15" stroke-linecap="round"/>
-  <!-- Ear cups -->
-  <g stroke="#0a3566" stroke-width="7">
-    <rect x="120" y="164" width="56" height="88" rx="26" fill="url(#cup)"/>
-    <rect x="336" y="164" width="56" height="88" rx="26" fill="url(#cup)"/>
+  <ellipse cx="256" cy="484" rx="165" ry="20" fill="url(#drop)"/>
+  <circle cx="256" cy="256" r="224" fill="url(#bezel)" stroke="#0b3a66" stroke-width="4"/>
+  <g clip-path="url(#clip)">
+    <circle cx="256" cy="256" r="206" fill="url(#orb)"/>
+    <ellipse cx="256" cy="404.32" rx="175.1" ry="98.88" fill="url(#caustic)"/>
+    <path d="M40 360 C130 250 230 330 340 210 C400 145 450 130 500 150 L500 460 L40 460 Z" fill="url(#aurora)" opacity="0.55"/>
+    <path d="M24 338 C130 434 282 430 394 336 C440 298 472 260 498 230 C464 276 424 324 376 362 C266 450 120 446 24 338 Z" fill="url(#gold)"/>
+    <path d="M 195.52 188.6 Q 195.52 170.6 211.29188635617965 179.2745374958988 L 347.7481136438203 254.32546250410118 Q 363.52 263 347.7481136438203 271.6745374958988 L 211.29188635617965 346.7254625041012 Q 195.52 355.4 195.52 337.4 Z" fill="#032242" opacity="0.45"/>
+    <path d="M 195.52 181.6 Q 195.52 163.6 211.29188635617965 172.2745374958988 L 347.7481136438203 247.32546250410118 Q 363.52 256 347.7481136438203 264.6745374958988 L 211.29188635617965 339.7254625041012 Q 195.52 348.4 195.52 330.4 Z" fill="url(#glyph)" stroke="#ffffff" stroke-width="2" stroke-opacity="0.7"/>
+    <ellipse cx="256" cy="161.24" rx="156.56" ry="90.64" fill="url(#gloss)"/>
   </g>
-  <rect x="130" y="172" width="34" height="30" rx="15" fill="url(#gloss)"/>
-  <rect x="348" y="172" width="34" height="30" rx="15" fill="url(#gloss)"/>
-  <!-- The golden ribbon sweeping round in front of him -->
-  <use href="#ribbon" fill="url(#wisp)" opacity="0.7" filter="url(#glow)"/>
-  <use href="#ribbon" fill="url(#wisp)"/>
-  <path d="M60 392 C150 458 260 464 350 409 C400 378 440 342 470 320" fill="none" stroke="url(#core)" stroke-width="3" stroke-linecap="round"/>
-  <path d="M22 382 C130 458 270 458 362 412 C420 382 466 346 500 332" fill="none" stroke="url(#wisp)" stroke-width="2.5" opacity="0.8"/>
-  </g>
+  <circle cx="256" cy="256" r="206" fill="none" stroke="#b8f2ff" stroke-width="2.5" opacity="0.72"/>
 </svg>

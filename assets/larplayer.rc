@@ -1,9 +1,10 @@
 // The app icon. GPUI gives the window icon resource 1, and Explorer shows the first.
 1 ICON "larplayer.ico"
-// The window's icon under each theme (ui::theme_icon): Aero, XRB, Default.
+// The window's icon under each theme (ui::theme_icon): Aero, XRB, Default, Stereo 98.
 2 ICON "larplayer-aero.ico"
 3 ICON "larplayer-xrb.ico"
 4 ICON "larplayer-mono.ico"
+5 ICON "larplayer-stereo98.ico"
 
 // What Task Manager and the file's Properties call it. build.rs passes Cargo.toml's version.
 1 VERSIONINFO

@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="368" height="334" viewBox="0 0 368 334">
+  <defs>
+    <linearGradient id="clear-lip" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#eef4f8"/>
+      <stop offset="100%" stop-color="#bcc5cd"/>
+    </linearGradient>
+    <linearGradient id="spine-sheen-top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="spine-sheen-bot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="ridge-h" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#14181c"/>
+      <stop offset="50%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#384048"/>
+    </linearGradient>
+    <linearGradient id="rail-v" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#cfd7de" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#6b757e" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Left outer lip (x=0..3) -->
+  <rect x="0" y="0" width="3" height="334" rx="1.5" fill="url(#clear-lip)"/>
+
+  <!-- Smoked charcoal ribbed spine (x=3..35, y=3..331) -->
+  <rect x="3" y="3" width="32" height="328" rx="1" fill="#23282e"/>
+  <g stroke-width="1">
+    <line x1="6" y1="4" x2="6" y2="330" stroke="#4b535c"/><line x1="7.2" y1="4" x2="7.2" y2="330" stroke="#14181c"/>
+    <line x1="9" y1="4" x2="9" y2="330" stroke="#4b535c"/><line x1="10.2" y1="4" x2="10.2" y2="330" stroke="#14181c"/>
+    <line x1="12" y1="4" x2="12" y2="330" stroke="#4b535c"/><line x1="13.2" y1="4" x2="13.2" y2="330" stroke="#14181c"/>
+    <line x1="15" y1="4" x2="15" y2="330" stroke="#4b535c"/><line x1="16.2" y1="4" x2="16.2" y2="330" stroke="#14181c"/>
+    <line x1="18" y1="4" x2="18" y2="330" stroke="#4b535c"/><line x1="19.2" y1="4" x2="19.2" y2="330" stroke="#14181c"/>
+    <line x1="21" y1="4" x2="21" y2="330" stroke="#4b535c"/><line x1="22.2" y1="4" x2="22.2" y2="330" stroke="#14181c"/>
+    <line x1="24" y1="4" x2="24" y2="330" stroke="#4b535c"/><line x1="25.2" y1="4" x2="25.2" y2="330" stroke="#14181c"/>
+    <line x1="27" y1="4" x2="27" y2="330" stroke="#4b535c"/><line x1="28.2" y1="4" x2="28.2" y2="330" stroke="#14181c"/>
+    <line x1="30" y1="4" x2="30" y2="330" stroke="#4b535c"/><line x1="31.2" y1="4" x2="31.2" y2="330" stroke="#14181c"/>
+  </g>
+  <rect x="3" y="3" width="32" height="18" fill="url(#spine-sheen-top)"/>
+  <rect x="3" y="313" width="32" height="18" fill="url(#spine-sheen-bot)"/>
+
+  <!-- Glossy clear acrylic vertical hinge ridge (x=35..38) -->
+  <rect x="35" y="1" width="3" height="332" fill="url(#ridge-h)"/>
+
+  <!-- Subtle diagonal acrylic lid sheen over transparent artwork window (38,4 326x326) -->
+  <polygon points="38,4 207.5,4 103.2,330 38,330" fill="url(#sheen)" opacity="0.14"/>
+
+  <!-- 4px top, bottom, and right acrylic rails -->
+  <rect x="0" y="0" width="368" height="4" fill="url(#rail-v)"/>
+  <rect x="0" y="330" width="368" height="4" fill="url(#rail-v)"/>
+  <rect x="364" y="1" width="4" height="332" fill="url(#clear-lip)"/>
+
+  <!-- Crisp inner refractive edge lines around the artwork window -->
+  <line x1="38" y1="4" x2="364" y2="4" stroke="#ffffff" stroke-width="0.9" opacity="0.72"/>
+  <line x1="38" y1="330" x2="364" y2="330" stroke="#ffffff" stroke-width="0.9" opacity="0.72"/>
+  <line x1="364" y1="4" x2="364" y2="330" stroke="#ffffff" stroke-width="0.9" opacity="0.72"/>
+
+  <!-- 4 translucent half-circle booklet retainer tabs overlapping top & bottom of artwork -->
+  <!-- Top-left tab (cx = 38 + 326*0.20 = 103.2, y = 4, r = 13.5) -->
+  <g>
+    <path d="M 89.7 5.5 A 13.5 11.07 0 0 0 116.7 5.5 Z" fill="#000000" opacity="0.32"/>
+    <path d="M 89.7 4 A 13.5 10.53 0 0 0 116.7 4 Z" fill="#ffffff" opacity="0.24"/>
+    <path d="M 90.7 4.5 A 12.5 9.72 0 0 0 115.7 4.5" fill="none" stroke="#ffffff" stroke-width="1.35" opacity="0.85"/>
+    <path d="M 92.2 4.5 A 11 7.83 0 0 0 114.2 4.5" fill="none" stroke="#182026" stroke-width="0.8" opacity="0.35"/>
+  </g>
+  <!-- Top-right tab (cx = 38 + 326*0.80 = 298.8, y = 4, r = 13.5) -->
+  <g>
+    <path d="M 285.3 5.5 A 13.5 11.07 0 0 0 312.3 5.5 Z" fill="#000000" opacity="0.32"/>
+    <path d="M 285.3 4 A 13.5 10.53 0 0 0 312.3 4 Z" fill="#ffffff" opacity="0.24"/>
+    <path d="M 286.3 4.5 A 12.5 9.72 0 0 0 311.3 4.5" fill="none" stroke="#ffffff" stroke-width="1.35" opacity="0.85"/>
+    <path d="M 287.8 4.5 A 11 7.83 0 0 0 309.8 4.5" fill="none" stroke="#182026" stroke-width="0.8" opacity="0.35"/>
+  </g>
+  <!-- Bottom-left tab (cx = 103.2, y = 330, r = 13.5) -->
+  <g>
+    <path d="M 89.7 328.5 A 13.5 11.07 0 0 1 116.7 328.5 Z" fill="#000000" opacity="0.30"/>
+    <path d="M 89.7 330 A 13.5 10.53 0 0 1 116.7 330 Z" fill="#ffffff" opacity="0.26"/>
+    <path d="M 90.7 329.5 A 12.5 9.72 0 0 1 115.7 329.5" fill="none" stroke="#ffffff" stroke-width="1.35" opacity="0.88"/>
+    <path d="M 92.2 329.5 A 11 7.83 0 0 1 114.2 329.5" fill="none" stroke="#182026" stroke-width="0.8" opacity="0.32"/>
+  </g>
+  <!-- Bottom-right tab (cx = 298.8, y = 330, r = 13.5) -->
+  <g>
+    <path d="M 285.3 328.5 A 13.5 11.07 0 0 1 312.3 328.5 Z" fill="#000000" opacity="0.30"/>
+    <path d="M 285.3 330 A 13.5 10.53 0 0 1 312.3 330 Z" fill="#ffffff" opacity="0.26"/>
+    <path d="M 286.3 329.5 A 12.5 9.72 0 0 1 311.3 329.5" fill="none" stroke="#ffffff" stroke-width="1.35" opacity="0.88"/>
+    <path d="M 287.8 329.5 A 11 7.83 0 0 1 309.8 329.5" fill="none" stroke="#182026" stroke-width="0.8" opacity="0.32"/>
+  </g>
+
+  <!-- Outer polycarbonate casing stroke + inner highlight -->
+  <rect x="0.5" y="0.5" width="367" height="333" rx="2.5" fill="none" stroke="#485058" stroke-width="1"/>
+  <rect x="1.5" y="1.5" width="365" height="331" rx="1.8" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.72"/>
+</svg>
